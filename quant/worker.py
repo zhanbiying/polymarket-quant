@@ -1,0 +1,241 @@
+"""One scanner plus independent wallet and model refresh jobs."""
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import feed, ledger, model, signals
+
+log = logging.getLogger(__name__)
+INTERVAL = 6
+
+
+class Worker:
+    def __init__(self, store):
+        self.store = store
+        self.stop = threading.Event()
+        self.wake = threading.Event()
+        self.control = threading.Lock()
+        self.threads = []
+        self.focus = {}
+        self.settle_at = 0
+        self.last_refresh = 0
+        self.hot_at = 0
+
+    def task(self, name, action):
+        try:
+            action()
+            self.store.put("health:" + name, dict(at=int(time.time()), error=None))
+            return True
+        except Exception as exc:
+            log.exception("Failed %s", name)
+            self.store.put(
+                "health:" + name,
+                dict(
+                    at=int(time.time()),
+                    error=type(exc).__name__ + (" " + str(exc.code) if hasattr(exc, "code") else ""),
+                ),
+            )
+            return False
+
+    def markets(self):
+        state = self.store.get("cycle", {})
+        if state.get("order") != "id":
+            state = {}
+        start = state.get("started", int(time.time()))
+        rows, cursor, count = feed.page(state.get("cursor", ""), start=start, order="id", limit=100)
+        if not count and not state.get("cursor"):
+            raise RuntimeError("空目录")
+        now = int(time.time())
+        rows = [m for m in rows if m["end"] > now]
+        detail = self.process(rows, "轮询")
+        total = state.get("processed", 0) + count
+        self.store.put(
+            "cycle",
+            dict(
+                order="id",
+                cursor=cursor,
+                processed=total if cursor else 0,
+                started=start if cursor else now,
+                last=state.get("last", None) if cursor else total,
+                rounds=state.get("rounds", 0) + int(not cursor),
+            ),
+        )
+        self.store.put("latest", detail)
+
+    def process(self, rows, source):
+        books = feed.books(rows) if rows else {}
+        now = time.time()
+        models = {g: self.store.get("model:" + g, {}) for g in feed.TAGS}
+        packets, projections, quoted = signals.scan(rows, books, now, models)
+        state = self.store.get("ledger", ledger.empty())
+        today = ledger.daily(state, now)
+        today["scanned"] += len(rows)
+        stats = self.store.get("stats", {})
+        stats["checks"] = stats.get("checks", 0) + len(rows)
+        stats["quoted"] = stats.get("quoted", 0) + quoted
+        to_check, used = [], set()
+        for packet in packets:
+            tokens = {leg["token"] for leg in packet["legs"]}
+            if len(to_check) < 10 and not tokens & used and ledger.allowed(state, packet, now):
+                to_check.append(packet)
+                used.update(tokens)
+        if to_check and not self.store.get("paused", False):
+            self.stop.wait(1)
+            subset = [m for m in rows if used.intersection(m["tokens"])]
+            second = feed.books(subset)
+            checked = time.time()
+            again = {r["key"]: r for r in signals.scan(subset, second, checked, models)[0]}
+            with self.control:
+                for packet in to_check:
+                    refreshed = again.get(packet["key"])
+                    if (
+                        not self.stop.is_set()
+                        and not self.store.get("paused", False)
+                        and signals.confirmed(packet, refreshed)
+                        and ledger.enter(state, refreshed, checked)
+                    ):
+                        continue
+                    ledger.daily(state, checked)["rejected"] += 1
+                self.store.put("ledger", state)
+        else:
+            self.store.put("ledger", state)
+
+        kept = self.store.get("opportunities", [])
+        kept = {
+            r["key"]: r for r in kept if now - r["at"] <= 300 and all(l["end"] > now for l in r["legs"])
+        }
+        for p in packets:
+            kept.pop(p["key"], None)
+            if p["kind"] != signals.MODEL:
+                kept[p["key"]] = dict(p, at=now)
+        # Keep the closest spreads for diagnosis, including negative ones.
+        watch = sorted(kept.values(), key=lambda p: -p["edge"])
+        self.store.put(
+            "opportunities",
+            [
+                p
+                for kind in (signals.PAIR, signals.CROSS)
+                for p in [r for r in watch if r["kind"] == kind][:12]
+            ],
+        )
+        self.store.put("stats", stats)
+        detail = dict(
+            at=int(now),
+            source=source,
+            markets=len(rows),
+            books=len(books),
+            quoted=quoted,
+            eligible=sum(p["eligible"] for p in packets),
+        )
+        self.store.put("history", ([detail] + self.store.get("history", []))[:90])
+        if source in feed.TAGS:
+            self.store.put("focus:" + source, dict(detail, projections=projections))
+        return detail
+
+    def hot(self):
+        now = int(time.time())
+        rows = feed.page(start=now, limit=50)[0]
+        self.process(rows, "热门")
+
+    def subject(self, group):
+        now = int(time.time())
+        focus = self.focus.get(group, {})
+        if now - focus.get("at", 0) > 300:
+            rows = feed.page(group=group, start=now + 20 * 3600, end=now + 28 * 3600, limit=40)[0]
+            if not rows:
+                rows = feed.page(group=group, start=now, end=now + 7 * 86400, limit=40)[0]
+            focus = dict(at=now, rows=rows)
+            self.focus[group] = focus
+        self.process(focus["rows"], group)
+
+    def settle(self):
+        state = self.store.get("ledger", ledger.empty())
+        now = time.time()
+        ledger.daily(state, now)
+        errors = []
+
+        def lookup(leg):
+            try:
+                return feed.payout(leg)
+            except Exception as exc:
+                errors.append(exc)
+                return None
+
+        ledger.resolve(state, now, lookup)
+        self.store.put("ledger", state)
+        if errors:
+            raise errors[0]
+
+    def wallets(self):
+        rows = feed.leaderboard()
+        output = []
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for future in [pool.submit(feed.wallet, row) for row in rows]:
+                try:
+                    output.append(future.result())
+                except Exception:
+                    log.exception("Wallet data unavailable")
+        if not output:
+            raise RuntimeError("钱包数据不可用")
+        self.store.put(
+            "wallets", dict(rows=output, at=int(time.time()), missing=len(rows) - len(output))
+        )
+
+    def loop(self):
+        while not self.stop.is_set():
+            self.wake.clear()
+            if time.time() >= self.settle_at:
+                self.task("结算", self.settle)
+                self.settle_at = time.time() + 300
+            ok = self.task("全市场", self.markets)
+            if not ok:
+                cycle = self.store.get("cycle", {})
+                if cycle.get("cursor") and self.store.get("health:全市场", {}).get("error") in (
+                    "HTTPError 400",
+                    "HTTPError 422",
+                ):
+                    self.store.put("cycle", {})
+            if time.time() >= self.hot_at and not self.stop.is_set():
+                self.task("热门", self.hot)
+                self.hot_at = time.time() + 60
+            for group in feed.TAGS:
+                if self.stop.is_set():
+                    break
+                if time.time() - self.store.get("focus:" + group, {}).get("at", 0) > 120:
+                    self.task(group, lambda group=group: self.subject(group))
+            self.wake.wait(INTERVAL if ok else 60)
+
+    def research(self):
+        while not self.stop.is_set():
+            for g in feed.TAGS:
+                if not self.stop.is_set():
+                    self.task(g + "训练", lambda g=g: model.collect(self.store, g))
+            self.stop.wait(180)
+
+    def track(self):
+        while not self.stop.is_set():
+            ok = self.task("钱包", self.wallets)
+            self.stop.wait(900 if ok else 120)
+
+    def supervise(self, target):
+        # A temporary database outage must not permanently stop collection.
+        while not self.stop.is_set():
+            try:
+                target()
+            except Exception:
+                log.exception("Restarting %s", target.__name__)
+                self.stop.wait(30)
+
+    def start(self):
+        for fn in (self.loop, self.research, self.track):
+            thread = threading.Thread(target=self.supervise, args=(fn,), daemon=True)
+            self.threads.append(thread)
+            thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.wake.set()
+        for thread in self.threads:
+            thread.join(2)

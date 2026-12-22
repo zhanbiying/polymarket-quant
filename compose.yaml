@@ -1,0 +1,42 @@
+name: polymarket-quant
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: quant
+      POSTGRES_USER: quant
+      POSTGRES_PASSWORD: ${QUANT_DB_PASSWORD:?Create .env first}
+    volumes:
+      - quant-db:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:55439:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quant -d quant"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    mem_limit: 320m
+    cpus: 0.50
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+  web:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://quant:${QUANT_DB_PASSWORD}@db:5432/quant
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8765:8765"
+    mem_limit: 384m
+    cpus: 0.55
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+volumes:
+  quant-db:
