@@ -60,3 +60,15 @@ python3 -m venv .venv
 独立开发库使用 `.venv/bin/python -m uvicorn quant.main:app --port 8766`，未配置 DATABASE_URL 时存入 data/quant.sqlite。需要使用 PostgreSQL 时先停 Web 容器，再执行 `./start-local.sh`。浏览器冒烟测试使用 playwright-core，可通过 CHROME_PATH 和 BASE_URL 设置本地 Chrome 路径和地址。该测试只读页面。
 
 公开状态接口为 `GET /api/state` 和 `GET /api/health`。本机控制接口仅支持 pause、resume、refresh 三项模拟操作。
+
+## 将本机模拟实例首次迁到服务器
+
+仅用于目标机没有本项目、没有对应数据库卷的首次部署。服务器应已安装 Docker Compose v2，SSH 用户有权在 /opt 建目录、运行 Docker。脚本不会向 GitHub 上传数据库。请保管好服务器的 .env、本机备份和数据库卷。
+
+1. 通过主机控制台确认 SSH 主机指纹，在本机 data/server_known_hosts 中单独保存已核对的公钥记录。非默认端口使用带端口的主机记录。
+2. 在本机项目目录设置环境变量 PM_TARGET（值为 SSH 用户名@服务器地址）和可选的 PM_PORT（默认 22）。也可以把用户名及主机地址写入 data/deploy-target。文件内只存目标地址，不存密码。
+3. 先确认本机 web、db 均运行，当前版本与 origin/main 一致。执行 `./Deploy.command`，在本机终端完成 SSH 登录。先构建镜像、测试行情接口并确认远程库为空。随后短暂停止本机模拟，备份 PostgreSQL 至 data/backups，将所有记录传入远程 PostgreSQL，并比对记录数及内容校验值。
+4. 切换前如遇导入或校验失败，脚本会尝试恢复本机。启动远程 web 后若验证失败或连接中断，请先检查远程服务是否已启动，防止两个进程独立交易。出现同名目录或数据库卷时脚本会停止，不覆盖已有数据。
+5. 切换完成后远程容器接管轮询、模拟及复盘。执行 `./Dashboard.command` 保持终端窗口打开，在本机访问 [远程面板](http://127.0.0.1:8766/)。关闭隧道不会停止服务器任务。远程服务的 8765 和数据库的 55439 仍只绑定服务器本机。
+
+本机运维资料按需单独保存在 `data/ops-private/server.md`。该目录不进入 Git、发布包或容器镜像。请把权限限制为本人读取和写入。
