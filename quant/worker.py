@@ -5,7 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import feed, ledger, model, signals
+from . import evidence, feed, ledger, model, signals
 
 log = logging.getLogger(__name__)
 INTERVAL = 6
@@ -34,7 +34,8 @@ class Worker:
                 "health:" + name,
                 dict(
                     at=int(time.time()),
-                    error=type(exc).__name__ + (" " + str(exc.code) if hasattr(exc, "code") else ""),
+                    error=type(exc).__name__
+                    + (" " + str(exc.code) if hasattr(exc, "code") else ""),
                 ),
             )
             return False
@@ -68,43 +69,69 @@ class Worker:
         books = feed.books(rows) if rows else {}
         now = time.time()
         models = {g: self.store.get("model:" + g, {}) for g in feed.TAGS}
-        packets, projections, quoted = signals.scan(rows, books, now, models)
+        track = any(m["category"] for m in rows)
+        trials = self.store.get("trial:orders", {}) if track else {}
+        report = evidence.report(trials, now)
+        packets, projections, quoted = signals.scan(rows, books, now, models, report)
         state = self.store.get("ledger", ledger.empty())
+        for f in projections:
+            if f["status"] == "待风控复核" and not ledger.budget(state):
+                f["status"] = "方向预算为零"
         today = ledger.daily(state, now)
         today["scanned"] += len(rows)
         stats = self.store.get("stats", {})
         stats["checks"] = stats.get("checks", 0) + len(rows)
         stats["quoted"] = stats.get("quoted", 0) + quoted
         to_check, used = [], set()
-        for packet in packets:
+        events = set(trials) | {o["event"] for o in state["orders"]} if track else set()
+        # Account opportunities get priority over purely observational quotes.
+        for packet in sorted(packets, key=lambda p: p["kind"] != signals.PAIR):
+            if len(to_check) >= 10:
+                break
             tokens = {leg["token"] for leg in packet["legs"]}
-            if len(to_check) < 10 and not tokens & used and ledger.allowed(state, packet, now):
-                to_check.append(packet)
-                used.update(tokens)
+            if tokens & used:
+                continue
+            if packet.get("observe"):
+                if packet["event"] in events:
+                    continue
+                events.add(packet["event"])
+            elif not ledger.allowed(state, packet, now):
+                continue
+            to_check.append(packet)
+            used.update(tokens)
+        initial_count = sum(ledger.allowed(state, p, now) for p in to_check)
         if to_check and not self.store.get("paused", False):
             self.stop.wait(1)
             subset = [m for m in rows if used.intersection(m["tokens"])]
             second = feed.books(subset)
             checked = time.time()
-            again = {r["key"]: r for r in signals.scan(subset, second, checked, models)[0]}
+            again = {r["key"]: r for r in signals.scan(subset, second, checked, models, report)[0]}
             with self.control:
-                for packet in to_check:
-                    refreshed = again.get(packet["key"])
-                    if (
-                        not self.stop.is_set()
-                        and not self.store.get("paused", False)
-                        and signals.confirmed(packet, refreshed)
-                        and ledger.enter(state, refreshed, checked)
-                    ):
-                        continue
-                    ledger.daily(state, checked)["rejected"] += 1
-                self.store.put("ledger", state)
-        else:
-            self.store.put("ledger", state)
+                changed = False
+                if not self.stop.is_set() and not self.store.get("paused", False):
+                    for packet in to_check:
+                        refreshed = again.get(packet["key"])
+                        if packet.get("observe"):
+                            if not signals.confirmed(packet, refreshed, observation=True):
+                                continue
+                            evidence.observe(trials, refreshed, checked)
+                            changed = True
+                            if not ledger.allowed(state, packet, checked):
+                                continue
+                        if signals.confirmed(packet, refreshed) and ledger.enter(
+                            state, refreshed, checked
+                        ):
+                            continue
+                        ledger.daily(state, checked)["rejected"] += 1
+                if changed:
+                    self.store.put("trial:orders", trials)
+        self.store.put("ledger", state)
 
         kept = self.store.get("opportunities", [])
         kept = {
-            r["key"]: r for r in kept if now - r["at"] <= 300 and all(l["end"] > now for l in r["legs"])
+            r["key"]: r
+            for r in kept
+            if now - r["at"] <= 300 and all(l["end"] > now for l in r["legs"])
         }
         for p in packets:
             kept.pop(p["key"], None)
@@ -127,7 +154,7 @@ class Worker:
             markets=len(rows),
             books=len(books),
             quoted=quoted,
-            eligible=sum(p["eligible"] for p in packets),
+            eligible=initial_count,
         )
         self.store.put("history", ([detail] + self.store.get("history", []))[:90])
         if source in feed.TAGS:
@@ -165,6 +192,10 @@ class Worker:
 
         ledger.resolve(state, now, lookup)
         self.store.put("ledger", state)
+        trials = self.store.get("trial:orders", {})
+        if trials:
+            evidence.resolve(trials, now, lookup)
+            self.store.put("trial:orders", trials)
         if errors:
             raise errors[0]
 

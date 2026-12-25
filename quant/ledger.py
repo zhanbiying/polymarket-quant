@@ -3,7 +3,7 @@
 import copy
 from datetime import datetime, timedelta, timezone
 
-from .signals import PAIR, STRATEGIES
+from .signals import MIN_MODEL_EDGE, MIN_PAIR_EDGE, MODEL, PAIR, PAIR_SIZES, STRATEGIES
 
 INITIAL = 10000.0
 ZONE = timezone(timedelta(hours=8))
@@ -42,10 +42,49 @@ def close(state, order, value, now):
     state["drawdown"] = max(state["drawdown"], 1 - balance / state["high"])
 
 
+def budget(state):
+    # Cap the worst-case cost of all pending orders at 25% of realised surplus.
+    locked = sum(o["cost"] for o in pending(state))
+    surplus = state["cash"] + locked - INITIAL
+    return max(0.0, min(surplus * 0.25 - locked, state["cash"] - INITIAL))
+
+
+def complete_pair(order):
+    legs = order["legs"]
+    if len(legs) != 2 or order["qty"] not in PAIR_SIZES:
+        return False
+    a, b = legs
+    return (
+        a["condition"]
+        and a["condition"] == b["condition"]
+        and a["qty"] == b["qty"] == order["qty"]
+        and a["id"] == b["id"]
+        and a["side"] != b["side"]
+        and a["token"] != b["token"]
+        and round(a["cost"] + b["cost"], 6) == order["cost"]
+        and order["cost"] <= order["qty"] * (1 - MIN_PAIR_EDGE)
+    )
+
+
 def allowed(state, order, now):
     live = pending(state)
     cost = order["cost"]
     if not order["eligible"] or not 0 < cost <= INITIAL * 0.005 or cost > state["cash"]:
+        return False
+    if order["kind"] == PAIR:
+        if not complete_pair(order):
+            return False
+    elif order["kind"] == MODEL:
+        if (
+            not order.get("proven")
+            or order["edge"] < MIN_MODEL_EDGE
+            or cost > budget(state)
+            or len(order["legs"]) != 1
+            or any(o["event"] == order["event"] for o in state["orders"])
+        ):
+            return False
+    else:
+        # Cross-market exclusivity is not a same-condition merge.
         return False
     if any(o["key"] == order["key"] for o in state["orders"]):
         return False
@@ -53,7 +92,9 @@ def allowed(state, order, now):
     if sum(o["cost"] for o in live if o["event"] == order["event"]) + cost > INITIAL * 0.02:
         return False
     losses = sum(
-        max(-o["pnl"], 0.0) for o in state["orders"] if o.get("closed") and day(o["closed"]) == day(now)
+        max(-o["pnl"], 0.0)
+        for o in state["orders"]
+        if o.get("closed") and day(o["closed"]) == day(now)
     )
     return losses + sum(o["cost"] for o in live) + cost <= INITIAL * 0.02
 
@@ -88,6 +129,7 @@ def summary(state, now):
         finished = [o for o in subset if o["closed"] is not None]
         pnl = sum(o["pnl"] for o in finished)
         cost = sum(o["cost"] for o in finished)
+        qty = sum(o["qty"] for o in finished)
         strategies.append(
             dict(
                 name=name,
@@ -96,11 +138,23 @@ def summary(state, now):
                 wins=sum(o["pnl"] > 0 for o in finished),
                 pnl=pnl,
                 roi=pnl / cost if cost else None,
+                forecast=(
+                    sum(o["value"] * o["qty"] for o in finished) / qty
+                    if qty and name == MODEL
+                    else None
+                ),
+                breakeven=cost / qty if qty and name == MODEL else None,
+                actual=(
+                    sum(o["payout"] for o in finished) / qty if qty and name == MODEL else None
+                ),
+                profit=sum(max(0, o["pnl"]) for o in finished),
+                loss=sum(min(0, o["pnl"]) for o in finished),
             )
         )
     days = [{"day": key, **value} for key, value in sorted(state["daily"].items(), reverse=True)]
     return dict(
         initial=INITIAL,
+        direction_budget=budget(state),
         cash=state["cash"],
         active=len(active),
         locked=sum(o["cost"] for o in active),

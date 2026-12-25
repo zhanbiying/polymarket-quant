@@ -39,11 +39,36 @@ def fit(rows):
     return {"intercept": a, "slope": b}
 
 
+def walk_forward(rows):
+    """Test three earlier periods without looking at the final holdout."""
+    checks = []
+    borders = [rows[len(rows) * k // 6]["at"] // DAY * DAY for k in (3, 4, 5)]
+    for start, end in zip(borders, borders[1:] + [rows[-1]["at"] + 1]):
+        test = [r for r in rows if start <= r["at"] < end]
+        events = {r["event"] for r in test}
+        past = [r for r in rows if r["known"] < start and r["event"] not in events]
+        if len(events) < 10 or len(past) < 30 or len({r["label"] for r in past}) < 2:
+            continue
+        model = fit(past)
+        scores = [(predict(model, x["price"]) - x["label"]) ** 2 for x in test]
+        base = [(x["price"] - x["label"]) ** 2 for x in test]
+        checks.append(
+            dict(
+                start=start,
+                count=len(test),
+                brier=sum(scores) / len(test),
+                base=sum(base) / len(test),
+            )
+        )
+    return checks
+
+
 def train(samples, now):
     rows = sorted(
-        (r for r in samples if r["at"] < r["known"] <= now and 0 < r["price"] < 1), key=lambda r: r["at"]
+        (r for r in samples if r["at"] < r["known"] <= now and 0 < r["price"] < 1),
+        key=lambda r: r["at"],
     )
-    result = dict(samples=len(rows), train=0, test=0, ready=False, status="积累历史样本")
+    result = dict(version=2, samples=len(rows), train=0, test=0, ready=False, status="积累历史样本")
     if len(rows) < 80:
         return result
     split = rows[len(rows) * 3 // 4]["at"] // DAY * DAY
@@ -60,15 +85,25 @@ def train(samples, now):
     model = fit(earlier)
     score = sum((predict(model, r["price"]) - r["label"]) ** 2 for r in test) / len(test)
     base = sum((r["price"] - r["label"]) ** 2 for r in test) / len(test)
+    folds = walk_forward(earlier)
+    wins = sum(f["brier"] < f["base"] for f in folds)
+    result.update(folds=folds, fold_wins=wins)
     ready = (
-        len(events) >= 50
+        len(folds) == 3
+        and wins >= 2
+        and len(events) >= 50
         and len({r["at"] // DAY for r in test}) >= 7
         and min(sum(r["label"] == y for r in test) for y in (0, 1)) >= 5
         and score < base
         and model["slope"] > 0
     )
     return dict(
-        result, **model, ready=ready, brier=score, base=base, status="可模拟" if ready else "仅观察"
+        result,
+        **model,
+        ready=ready,
+        brier=score,
+        base=base,
+        status="跟踪验证" if ready else "仅观察",
     )
 
 
@@ -113,5 +148,6 @@ def collect(store, group, rounds=1):
         store.put(key, state)
         report = train(state["rows"].values(), now)
         store.put(
-            "model:" + group, dict(report, updated=int(time.time()), failed=errors, pages=state["step"])
+            "model:" + group,
+            dict(report, updated=int(time.time()), failed=errors, pages=state["step"]),
         )

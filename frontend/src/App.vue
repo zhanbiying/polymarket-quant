@@ -39,6 +39,8 @@ const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const link = (slug) =>
   "https://polymarket.com/event/" + encodeURIComponent(slug);
 const account = computed(() => data.value.account);
+const directional = computed(() => account.value.strategies.find(s => s.name === "概率偏差"));
+const trials = computed(() => data.value.evidence?.[subject.value] || {});
 const recent = computed(() => data.value.history.slice(0, 32).reverse());
 const tick = computed(() => recent.value[hover.value] || recent.value.at(-1));
 const markets = computed(() =>
@@ -246,6 +248,9 @@ onUnmounted(() => {
             </div>
           </div>
         </section>
+        <div class="warning" v-if="account.direction_budget === 0">
+          方向交易可用额度为 $0。只模拟同一市场两侧合并后仍有净价差的组合。旧仓继续结算，方向信号单独验证。
+        </div>
         <div class="tiles">
           <article>
             <small>本轮已读目录</small
@@ -293,10 +298,10 @@ onUnmounted(() => {
           <p class="sub">
             {{
               pair === "同市场合并"
-                ? "同一市场的两个互补结果，等量合并。"
-                : "同一互斥事件的两个具名结果，分别买入 No。"
+                ? "同市场按 5、10、20 份比较扣费后净收益，两侧等量。"
+                : "互斥事件按两侧各 20 份 No 估算，只观察。"
             }}
-            仅列近 5 分钟报价，每组 20 份。
+            仅列近 5 分钟报价。
           </p>
           <div class="grid">
             <table>
@@ -320,7 +325,7 @@ onUnmounted(() => {
                     <small v-if="pair === '互斥事件'">{{
                       m.legs[1].title
                     }}</small><small
-                      >{{ time(m.at) }} ·
+                      >{{ time(m.at) }} · {{ m.qty }} 份 ·
                       {{
                         m.legs
                           .map((l) => l.side + " " + cents(l.price))
@@ -331,8 +336,8 @@ onUnmounted(() => {
                   <td>{{ cents(m.cost / m.qty) }}</td>
                   <td :class="tone(m.edge)">{{ cents(m.edge) }}</td>
                   <td>
-                    <span class="badge" :class="{ yes: m.eligible }">{{
-                      m.eligible ? "通过" : "不足"
+                    <span class="badge" :class="{ yes: m.eligible && pair === '同市场合并' }">{{
+                      pair === "互斥事件" ? "仅观察" : m.eligible ? "通过" : "不足"
                     }}</span>
                   </td>
                 </tr>
@@ -347,7 +352,7 @@ onUnmounted(() => {
           </button>
           <p class="sub bottom" v-else>
             两边成本均计入吃单费及每份 0.1¢ 成本缓冲。初筛净价差至少
-            0.5¢，二次核价后才允许模拟。单边成交风险未模拟。
+            0.5¢，同市场合并须二次核价。互斥事件只观察，未模拟单腿成交风险。
           </p>
         </section>
         <aside v-if="page === 0">
@@ -388,7 +393,7 @@ onUnmounted(() => {
                 <h3>{{ k }}市场</h3>
                 <small
                   >{{ v.samples || 0 }} 个样本 · 验证
-                  {{ v.test || 0 }} 个</small
+                  {{ v.test || 0 }} 个 · 滚动胜出 {{ v.fold_wins ?? "—" }}/3</small
                 >
               </div>
               <em class="badge" :class="{ yes: v.ready }">{{
@@ -475,9 +480,31 @@ onUnmounted(() => {
             </div>
           </div>
           <p class="sub">
-            以历史市场报价校准概率。Brier
-            越低越好，未通过验证只观察。仅模拟距截止 20 至 28
-            小时、预期净价差至少 5¢ 的合约。{{ time(focus.at) }} 更新。
+            滚动验证胜出 {{ data.models[subject]?.fold_wins ?? "—" }}/3 期。Brier 越低，历史概率误差越小。
+            距截止 20 至 28 小时、预期净价差至少 5¢ 的信号经二次核价后，每个事件只跟踪一次。
+            以下跟踪结果单独统计，不计入账户盈亏。
+          </p>
+          <div class="grid">
+            <table>
+              <thead>
+                <tr><th>方向</th><th>验证事件</th><th>待验证</th><th>预测兑付率</th><th>实际兑付率</th><th>扣费后盈亏</th><th>验证状态</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="side in ['Yes','No']" :key="side">
+                  <td>{{ subject }} · {{ side }}</td>
+                  <td>{{ trials[side]?.count || 0 }} 笔 / {{ trials[side]?.days || 0 }} 天</td>
+                  <td>{{ trials[side]?.waiting || 0 }} 笔</td>
+                  <td>{{ pct(trials[side]?.forecast) }}</td>
+                  <td>{{ pct(trials[side]?.actual) }}</td>
+                  <td :class="tone(trials[side]?.pnl)">{{ usd(trials[side]?.pnl) }}</td>
+                  <td>{{ trials[side]?.reason || "等待信号" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="sub bottom">
+            每个方向至少验证 60 个不同事件，覆盖至少 14 个开仓日，并通过扣费收益和波动检查。
+            方向交易可用额度 {{ usd(account.direction_budget) }}。{{ time(focus.at) }} 更新。
           </p>
           <div class="grid">
             <table>
@@ -485,7 +512,7 @@ onUnmounted(() => {
                 <tr>
                   <th>预测市场</th>
                   <th>市场 Yes</th>
-                  <th>模型 Yes</th>
+                  <th>原模型 Yes</th><th>校正后 Yes</th>
                   <th>较优方向</th>
                   <th>预期净价差</th>
                   <th>状态</th>
@@ -500,7 +527,7 @@ onUnmounted(() => {
                     ><small>截止 {{ date(r.end) }}</small>
                   </td>
                   <td>{{ pct(r.midpoint) }}</td>
-                  <td>{{ pct(r.probability) }}</td>
+                  <td>{{ pct(r.raw_probability) }}</td><td>{{ pct(r.probability) }}</td>
                   <td>{{ r.side || "—" }}</td>
                   <td>{{ cents(r.edge) }}</td>
                   <td>{{ r.status }}</td>
@@ -583,6 +610,11 @@ onUnmounted(() => {
             <h2>策略对照</h2>
             <small>持仓按成本列示</small>
           </div>
+          <p v-if="directional?.closed" class="sub">
+            概率偏差已结算 {{ directional.closed }} 笔，盈利合计 {{ usd(directional.profit) }}，亏损合计 {{ usd(directional.loss) }}。
+            按份额加权，平均预测兑付率 {{ pct(directional.forecast) }}，实际 {{ pct(directional.actual) }}，覆盖成本需 {{ pct(directional.breakeven) }}。
+            未结算金额 {{ usd(account.locked) }} 仍有损失风险。
+          </p>
           <div class="grid">
             <table>
               <thead>

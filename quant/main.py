@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 
-from . import feed, ledger
+from . import evidence, feed, ledger
 from .store import Store
 from .worker import Worker
 
@@ -45,6 +45,7 @@ def application(store=None, run=True):
             health={k: db.get("health:" + k) for k in keys},
             market=[r for r in db.get("opportunities", []) if now - r["at"] < 300],
             models={g: db.get("model:" + g, {}) for g in feed.TAGS},
+            evidence=evidence.report(db.get("trial:orders", {}), now),
             focus={g: db.get("focus:" + g, {}) for g in feed.TAGS},
             wallets=db.get("wallets", {}),
             account=ledger.summary(db.get("ledger", ledger.empty()), now),
