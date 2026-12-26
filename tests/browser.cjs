@@ -16,6 +16,9 @@ async function main() {
       });
       await p.locator(".balance").waitFor({ timeout: 9000 });
       assert.equal(await p.locator(".mode").innerText(), "仅模拟");
+      assert.match(await p.locator(".limits").innerText(), /V3 模拟风控/);
+      assert.match(await p.locator(".limits").innerText(), /\$300\.00/);
+      assert.match(await p.locator(".limits").innerText(), /\$10\.00/);
       for (const name of [
         "运行总览",
         "套利扫描",

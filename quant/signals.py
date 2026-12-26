@@ -7,6 +7,7 @@ from .model import predict
 
 SHARES = 20
 PAIR_SIZES = (SHARES, 10, 5)
+MAX_ORDER = 10.0
 MIN_MODEL_EDGE = 0.05
 MIN_PAIR_EDGE = 0.005
 BUFFER = 0.001  # additional execution cost per share per leg
@@ -55,12 +56,12 @@ def quote(m, side, books, now, qty=SHARES):
 
 
 def packet(kind, event, legs, value=1.0):
-    if any(not leg for leg in legs) or len({l["token"] for l in legs}) != len(legs):
+    if any(not leg for leg in legs) or len({leg["token"] for leg in legs}) != len(legs):
         return None
-    if max(l["ts"] for l in legs) - min(l["ts"] for l in legs) > 3:
+    if max(leg["ts"] for leg in legs) - min(leg["ts"] for leg in legs) > 3:
         return None
-    key = kind + ":" + ",".join(sorted(l["id"] for l in legs))
-    cost = sum(l["cost"] for l in legs)
+    key = kind + ":" + ",".join(sorted(leg["id"] for leg in legs))
+    cost = sum(leg["cost"] for leg in legs)
     qty = legs[0]["qty"]
     if any(x["qty"] != qty for x in legs):
         return None
@@ -72,33 +73,37 @@ def packet(kind, event, legs, value=1.0):
         legs=legs,
         qty=qty,
         cost=round(cost, 6),
-        fee=round(sum(l["fee"] for l in legs), 6),
+        fee=round(sum(leg["fee"] for leg in legs), 6),
         edge=edge,
         value=value,
         eligible=edge >= (MIN_MODEL_EDGE if kind == MODEL else MIN_PAIR_EDGE),
     )
 
 
+def capped_quote(m, side, books, now, full):
+    """Reprice the actual clip, including depth, minimums and fee rounding."""
+    for qty in PAIR_SIZES:
+        leg = full if qty == SHARES else quote(m, side, books, now, qty)
+        if leg and leg["cost"] <= MAX_ORDER:
+            return leg
+    return None
+
+
+def pair_rank(pair):
+    # Rank tradable clips by total gain, diagnostic quotes by per-share edge.
+    if pair["eligible"]:
+        return (True, pair["qty"] - pair["cost"])
+    return (False, pair["edge"])
+
+
 def best_pair(m, books, now, a, b):
-    full = packet(PAIR, m["event"], [a, b])
-    # Smaller clips can save slippage on thin books. Skip work when even
-    # the top prices (before fees) cannot meet the required margin.
-    asks = [books.get(t, {}).get("asks") for t in m["tokens"]]
-    if not all(asks) or sum(q[0][0] for q in asks) + 2 * BUFFER > 1 - MIN_PAIR_EDGE:
-        return full
-    best = full
-    for qty in PAIR_SIZES[1:]:
-        legs = [quote(m, s, books, now, qty) for s in (0, 1)]
+    best = None
+    for qty in PAIR_SIZES:
+        legs = [a, b] if qty == SHARES else [quote(m, s, books, now, qty) for s in (0, 1)]
         candidate = packet(PAIR, m["event"], legs)
-        if (
-            candidate
-            and candidate["eligible"]
-            and (
-                not best
-                or not best["eligible"]
-                or qty - candidate["cost"] > best["qty"] - best["cost"]
-            )
-        ):
+        if not candidate or candidate["cost"] > MAX_ORDER:
+            continue
+        if best is None or pair_rank(candidate) > pair_rank(best):
             best = candidate
     return best
 
@@ -114,7 +119,11 @@ def scan(markets, books, now, models, evidence=None):
             pairs.append(pair)
         if m["neg"] and b:
             groups.setdefault((m["event"], m["neg"]), []).append((m, b))
-        if m["category"] and m["sides"] == ["Yes", "No"] and a and b:
+        if m["category"] and m["sides"] == ["Yes", "No"]:
+            a = capped_quote(m, 0, books, now, a)
+            b = capped_quote(m, 1, books, now, b)
+            if not a or not b:
+                continue
             model = models.get(m["category"], {})
             book = books[m["tokens"][0]]
             if not book["bids"]:
@@ -131,7 +140,10 @@ def scan(markets, books, now, models, evidence=None):
                 status=model.get("status", "待训练"),
             )
             if p is not None:
-                leg, value = max(((a, p), (b, 1 - p)), key=lambda x: x[1] - x[0]["cost"] / SHARES)
+                leg, value = max(
+                    ((a, p), (b, 1 - p)),
+                    key=lambda x: x[1] - x[0]["cost"] / x[0]["qty"],
+                )
                 side = leg["side"]
                 track = (evidence or {}).get(m["category"], {}).get(side, {})
                 midpoint = mid if side == "Yes" else 1 - mid
@@ -150,14 +162,22 @@ def scan(markets, books, now, models, evidence=None):
                 elif now - model.get("updated", 0) > 86400:
                     forecast["status"] = "模型过期"
                 elif model.get("ready") and model.get("version") == 2:
-                    if value - leg["cost"] / SHARES >= MIN_MODEL_EDGE:
+                    if value - leg["cost"] / leg["qty"] >= MIN_MODEL_EDGE:
                         trade["observe"] = True
                         if not trade["eligible"]:
                             forecast["status"] = "校正后价差不足"
                         elif not trade["proven"]:
-                            forecast["status"] = track.get("reason", "积累独立事件")
+                            # Only a lack of independent samples admits a pilot.
+                            # Failed or stale forward evidence stays observation-only.
+                            trade["pilot"] = not track or track.get("pilot", False)
+                            forecast["status"] = (
+                                "验证期试单待复核"
+                                if trade["pilot"]
+                                else track.get("reason", "仅观察")
+                            )
                         else:
                             forecast["status"] = "待风控复核"
+                        forecast["event"] = trade["event"]
                         pairs.append(trade)
                     else:
                         forecast["status"] = "价差不足"

@@ -678,3 +678,30 @@ footer {
     font-size: 11px;
   }
 }
+
+.limits {
+  margin-bottom: 20px;
+}
+.risk-grid {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr 1fr;
+  gap: 12px;
+  padding: 0 22px 15px;
+}
+.risk-grid small {
+  display: block;
+  margin-bottom: 4px;
+}
+@media (max-width: 800px) {
+  .risk-grid {
+    grid-template-columns: 1.2fr 1fr;
+    padding-inline: 14px;
+  }
+  .limits .head {
+    flex-wrap: wrap;
+  }
+  .risk-grid em {
+    white-space: normal;
+    font-size: 14px;
+  }
+}

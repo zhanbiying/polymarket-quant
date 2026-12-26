@@ -3,9 +3,21 @@
 import copy
 from datetime import datetime, timedelta, timezone
 
-from .signals import MIN_MODEL_EDGE, MIN_PAIR_EDGE, MODEL, PAIR, PAIR_SIZES, STRATEGIES
+from .signals import (
+    MAX_ORDER,
+    MIN_MODEL_EDGE,
+    MIN_PAIR_EDGE,
+    MODEL,
+    PAIR,
+    PAIR_SIZES,
+    STRATEGIES,
+)
 
 INITIAL = 10000.0
+DIRECTION_POOL = 300.0
+MAX_OPEN = 10
+DAY_STOP = 30.0
+TOTAL_STOP = 100.0
 ZONE = timezone(timedelta(hours=8))
 
 
@@ -19,7 +31,8 @@ def empty():
 
 def daily(state, now):
     return state["daily"].setdefault(
-        day(now), dict(opened=0, closed=0, wins=0, pnl=0.0, fees=0.0, rejected=0, scanned=0)
+        day(now),
+        dict(opened=0, closed=0, wins=0, pnl=0.0, fees=0.0, rejected=0, scanned=0),
     )
 
 
@@ -37,16 +50,53 @@ def close(state, order, value, now):
     result["pnl"] = round(result["pnl"] + order["pnl"], 6)
     result["closed"] += 1
     result["wins"] += int(order["pnl"] > 0)
-    balance = INITIAL + sum(d["pnl"] for d in state["daily"].values())
+    realised = realised_pnl(state)
+    # A later settlement must not silently unlock a breached stop.
+    if result["pnl"] <= -DAY_STOP:
+        result["loss_stop"] = True
+    if realised <= -TOTAL_STOP:
+        state["loss_stop"] = True
+    balance = INITIAL + realised
     state["high"] = max(state["high"], balance)
     state["drawdown"] = max(state["drawdown"], 1 - balance / state["high"])
 
 
+def realised_pnl(state):
+    return round(sum(d["pnl"] for d in state["daily"].values()), 6)
+
+
 def budget(state):
-    # Cap the worst-case cost of all pending orders at 25% of realised surplus.
-    locked = sum(o["cost"] for o in pending(state))
-    surplus = state["cash"] + locked - INITIAL
-    return max(0.0, min(surplus * 0.25 - locked, state["cash"] - INITIAL))
+    locked = sum(o["cost"] for o in pending(state) if o["kind"] == MODEL)
+    return max(0.0, min(round(DIRECTION_POOL - locked, 6), state["cash"]))
+
+
+def risk(state, now):
+    live = pending(state)
+    today = state["daily"].get(day(now), {})
+    day_pnl = today.get("pnl", 0.0)
+    pnl = realised_pnl(state)
+    # Reserve the full loss of existing positions against the lifetime limit.
+    room = round(TOTAL_STOP + pnl - sum(o["cost"] for o in live), 6)
+    block = ""
+    if state.get("loss_stop") or pnl <= -TOTAL_STOP:
+        block = "累计净亏损触线，停止开仓"
+    elif today.get("loss_stop") or day_pnl <= -DAY_STOP:
+        block = "今日净亏损触线，次日再评估"
+    elif len(live) >= MAX_OPEN:
+        block = "持仓已满，等待结算"
+    elif room <= 0 or state["cash"] <= 0:
+        block = "剩余风险额度不足，等待结算"
+    return dict(
+        version=3,
+        direction_pool=DIRECTION_POOL,
+        max_order=MAX_ORDER,
+        max_open=MAX_OPEN,
+        daily_stop=DAY_STOP,
+        total_stop=TOTAL_STOP,
+        day_pnl=day_pnl,
+        next_limit=0.0 if block else min(room, MAX_ORDER, state["cash"]),
+        block=block,
+    )
 
 
 def complete_pair(order):
@@ -67,43 +117,36 @@ def complete_pair(order):
 
 
 def allowed(state, order, now):
-    live = pending(state)
     cost = order["cost"]
-    if not order["eligible"] or not 0 < cost <= INITIAL * 0.005 or cost > state["cash"]:
+    if not order["eligible"] or not 0 < cost <= MAX_ORDER:
         return False
     if order["kind"] == PAIR:
         if not complete_pair(order):
             return False
     elif order["kind"] == MODEL:
         if (
-            not order.get("proven")
+            not (order.get("proven") or (order.get("pilot") and order.get("observe")))
             or order["edge"] < MIN_MODEL_EDGE
             or cost > budget(state)
             or len(order["legs"]) != 1
+            or order["qty"] not in PAIR_SIZES
+            or order["legs"][0]["qty"] != order["qty"]
+            or round(order["legs"][0]["cost"], 6) != cost
             or any(o["event"] == order["event"] for o in state["orders"])
         ):
             return False
     else:
-        # Cross-market exclusivity is not a same-condition merge.
         return False
-    if any(o["key"] == order["key"] for o in state["orders"]):
-        return False
-    # Assume every open trade can lose its entire cost, including an impaired exit.
-    if sum(o["cost"] for o in live if o["event"] == order["event"]) + cost > INITIAL * 0.02:
-        return False
-    losses = sum(
-        max(-o["pnl"], 0.0)
-        for o in state["orders"]
-        if o.get("closed") and day(o["closed"]) == day(now)
+    return cost <= risk(state, now)["next_limit"] and not any(
+        o["key"] == order["key"] for o in state["orders"]
     )
-    return losses + sum(o["cost"] for o in live) + cost <= INITIAL * 0.02
 
 
 def enter(state, order, now):
     if not allowed(state, order, now):
         return False
     order = copy.deepcopy(order)
-    order.update(opened=now, closed=None)
+    order.update(opened=now, closed=None, policy_version=3)
     state["orders"].append(order)
     state["cash"] = round(state["cash"] - order["cost"], 6)
     d = daily(state, now)
@@ -155,10 +198,11 @@ def summary(state, now):
     return dict(
         initial=INITIAL,
         direction_budget=budget(state),
+        risk=risk(state, now),
         cash=state["cash"],
         active=len(active),
         locked=sum(o["cost"] for o in active),
-        pnl=sum(i["pnl"] for i in days),
+        pnl=realised_pnl(state),
         drawdown=state["drawdown"],
         strategies=strategies,
         days=days[:90],

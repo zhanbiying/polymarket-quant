@@ -74,9 +74,6 @@ class Worker:
         report = evidence.report(trials, now)
         packets, projections, quoted = signals.scan(rows, books, now, models, report)
         state = self.store.get("ledger", ledger.empty())
-        for f in projections:
-            if f["status"] == "待风控复核" and not ledger.budget(state):
-                f["status"] = "方向预算为零"
         today = ledger.daily(state, now)
         today["scanned"] += len(rows)
         stats = self.store.get("stats", {})
@@ -100,6 +97,7 @@ class Worker:
             to_check.append(packet)
             used.update(tokens)
         initial_count = sum(ledger.allowed(state, p, now) for p in to_check)
+        unconfirmed = set()
         if to_check and not self.store.get("paused", False):
             self.stop.wait(1)
             subset = [m for m in rows if used.intersection(m["tokens"])]
@@ -113,6 +111,9 @@ class Worker:
                         refreshed = again.get(packet["key"])
                         if packet.get("observe"):
                             if not signals.confirmed(packet, refreshed, observation=True):
+                                unconfirmed.add(packet["event"])
+                                if ledger.allowed(state, packet, checked):
+                                    ledger.daily(state, checked)["rejected"] += 1
                                 continue
                             evidence.observe(trials, refreshed, checked)
                             changed = True
@@ -131,7 +132,7 @@ class Worker:
         kept = {
             r["key"]: r
             for r in kept
-            if now - r["at"] <= 300 and all(l["end"] > now for l in r["legs"])
+            if now - r["at"] <= 300 and all(leg["end"] > now for leg in r["legs"])
         }
         for p in packets:
             kept.pop(p["key"], None)
@@ -158,6 +159,23 @@ class Worker:
         )
         self.store.put("history", ([detail] + self.store.get("history", []))[:90])
         if source in feed.TAGS:
+            traded = {o["event"] for o in state["orders"] if o["kind"] == signals.MODEL}
+            paused = self.store.get("paused", False)
+            limits = ledger.risk(state, now)
+            for f in projections:
+                if f["status"] not in ("验证期试单待复核", "待风控复核"):
+                    continue
+                event = f["event"]
+                if event in traded:
+                    f["status"] = "该事件已模拟成交"
+                elif event in unconfirmed:
+                    f["status"] = "二次核价未通过"
+                elif event in trials:
+                    f["status"] = "已记录观察，不重复开仓"
+                elif paused:
+                    f["status"] = "模拟已暂停"
+                elif limits["block"]:
+                    f["status"] = limits["block"]
             self.store.put("focus:" + source, dict(detail, projections=projections))
         return detail
 
@@ -211,7 +229,8 @@ class Worker:
         if not output:
             raise RuntimeError("钱包数据不可用")
         self.store.put(
-            "wallets", dict(rows=output, at=int(time.time()), missing=len(rows) - len(output))
+            "wallets",
+            dict(rows=output, at=int(time.time()), missing=len(rows) - len(output)),
         )
 
     def loop(self):

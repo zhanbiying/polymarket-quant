@@ -71,11 +71,12 @@ def report(rows, now):
         if days > 1:
             lower = mean - 2 * sqrt(sum((x - mean) ** 2 for x in gains) / (days * (days - 1)))
         pnl = sum(x["payout"] * x["qty"] - x["cost"] for x in done)
-        passed = False
+        passed = pilot = False
         if unresolved:
             reason = "等待结算完整"
         elif n < MIN_EVENTS or days < MIN_DAYS:
             reason = "积累独立事件"
+            pilot = True
         elif day(now) - max(by_day) > MIN_DAYS:
             reason = "近期样本不足"
         elif pnl <= 0 or lower <= 0:
@@ -93,6 +94,7 @@ def report(rows, now):
             bias=bias,
             reason=reason,
             passed=passed,
+            pilot=pilot,
             forecast=sum(x["forecast"] for x in done) / n if n else None,
             actual=sum(x["payout"] for x in done) / n if n else None,
         )

@@ -39,6 +39,7 @@ const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const link = (slug) =>
   "https://polymarket.com/event/" + encodeURIComponent(slug);
 const account = computed(() => data.value.account);
+const risk = computed(() => account.value.risk);
 const directional = computed(() => account.value.strategies.find(s => s.name === "概率偏差"));
 const trials = computed(() => data.value.evidence?.[subject.value] || {});
 const recent = computed(() => data.value.history.slice(0, 32).reverse());
@@ -248,9 +249,29 @@ onUnmounted(() => {
             </div>
           </div>
         </section>
-        <div class="warning" v-if="account.direction_budget === 0">
-          方向交易可用额度为 $0。只模拟同一市场两侧合并后仍有净价差的组合。旧仓继续结算，方向信号单独验证。
-        </div>
+        <section class="panel limits" v-if="risk">
+          <div class="head">
+            <h2>V{{ risk.version }} 模拟风控</h2>
+            <span class="badge" :class="{ yes: !data.paused && !risk.block }">
+              {{ data.paused ? "模拟已暂停" : risk.block ? "停止开仓" : "允许验证期试单" }}
+            </span>
+          </div>
+          <div class="risk-grid">
+            <div><small>方向额度剩余 / 总额</small>
+              <em>{{ usd(account.direction_budget) }} / {{ usd(risk.direction_pool) }}</em></div>
+            <div><small>单笔成本上限 · 含费用</small>
+              <em>{{ usd(risk.max_order) }}</em></div>
+            <div><small>待结算 / 持仓上限</small>
+              <em>{{ account.active }} / {{ risk.max_open }} 笔</em></div>
+            <div><small>今日已结算净盈亏</small>
+              <em :class="tone(risk.day_pnl)">{{ usd(risk.day_pnl) }}</em></div>
+          </div>
+          <p v-if="risk.block" class="sub down">{{ risk.block }}。原仓位继续结算。</p>
+          <p class="sub">
+            当日净亏损达 {{ usd(risk.daily_stop) }} 或累计净亏损达 {{ usd(risk.total_stop) }} 时停止开仓。
+            已有仓位仍可能产生损失。试单在开仓时扣除现金，结算后才更新权益。
+          </p>
+        </section>
         <div class="tiles">
           <article>
             <small>本轮已读目录</small
@@ -482,7 +503,7 @@ onUnmounted(() => {
           <p class="sub">
             滚动验证胜出 {{ data.models[subject]?.fold_wins ?? "—" }}/3 期。Brier 越低，历史概率误差越小。
             距截止 20 至 28 小时、预期净价差至少 5¢ 的信号经二次核价后，每个事件只跟踪一次。
-            以下跟踪结果单独统计，不计入账户盈亏。
+            验证期内符合风控的信号可小额模拟成交。下表含仅观察记录，账户盈亏只按账本成交计算。
           </p>
           <div class="grid">
             <table>
@@ -503,7 +524,7 @@ onUnmounted(() => {
             </table>
           </div>
           <p class="sub bottom">
-            每个方向至少验证 60 个不同事件，覆盖至少 14 个开仓日，并通过扣费收益和波动检查。
+            正式通过验证需至少 60 个独立事件、覆盖 14 个开仓日，并通过扣费收益和波动检查。
             方向交易可用额度 {{ usd(account.direction_budget) }}。{{ time(focus.at) }} 更新。
           </p>
           <div class="grid">
@@ -681,7 +702,9 @@ onUnmounted(() => {
           </div>
           <div v-for="o in account.orders" class="item">
             <div>
-              <h3>{{ o.kind }} · {{ o.qty }} 份</h3>
+              <h3>{{ o.kind }} · {{ o.qty }} 份
+                <span v-if="o.pilot" class="badge">验证期试单</span>
+              </h3>
               <small v-for="l in o.legs"
                 >{{ l.title }} · {{ l.side }} {{ cents(l.price) }}</small
               ><small
@@ -692,7 +715,7 @@ onUnmounted(() => {
             <em>{{ o.closed ? usd(o.pnl) : "待结算" }}</em>
           </div>
           <div class="empty" v-if="!account.orders.length">
-            尚无通过二次核价与风险检查的模拟成交。
+            尚无通过二次核价与风险检查的模拟成交。已记录的观察信号不会补记成交。
           </div>
         </section></template
       >

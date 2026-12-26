@@ -45,8 +45,9 @@ class TestSignals(unittest.TestCase):
         t = trade()
         self.assertTrue(t["eligible"])
         self.assertEqual(t["kind"], signals.PAIR)
-        self.assertAlmostEqual(t["fee"], 0.0975, places=4)
-        self.assertAlmostEqual(t["cost"], 19 + 0.0975 + 0.04, places=4)
+        self.assertEqual(t["qty"], 10)
+        self.assertAlmostEqual(t["fee"], 0.04875, places=4)
+        self.assertAlmostEqual(t["cost"], 9.5 + 0.04875 + 0.02, places=4)
 
     def test_thin_book_clip_and_minimum(self):
         m = market()
@@ -57,7 +58,7 @@ class TestSignals(unittest.TestCase):
         self.assertTrue(t["eligible"])
         self.assertTrue(ledger.allowed(ledger.empty(), t, NOW))
         q["10"]["minimum"] = 11
-        self.assertFalse(signals.scan([m], q, NOW, {})[0][0]["eligible"])
+        self.assertFalse(signals.scan([m], q, NOW, {})[0])
         q["10"]["minimum"] = 5
         q["10"]["asks"] = [(0.4, 50)]
         for book in q.values():
@@ -135,7 +136,8 @@ class TestSignals(unittest.TestCase):
         base["version"] = 2
         self.assertTrue(test()[0]["eligible"])
         self.assertTrue(test()[0]["observe"])
-        self.assertFalse(ledger.allowed(ledger.empty(), test()[0], NOW))
+        self.assertTrue(test()[0]["pilot"])
+        self.assertTrue(ledger.allowed(ledger.empty(), test()[0], NOW))
         base["updated"] -= 86401
         self.assertFalse(test())
 
@@ -167,7 +169,7 @@ class TestLedger(unittest.TestCase):
         state = ledger.empty()
         self.assertTrue(ledger.enter(state, trade(), NOW))
         self.assertFalse(ledger.enter(state, trade(), NOW))
-        self.assertAlmostEqual(state["cash"], ledger.INITIAL + 20 - trade()["cost"])
+        self.assertAlmostEqual(state["cash"], ledger.INITIAL + trade()["qty"] - trade()["cost"])
         self.assertEqual(ledger.daily(state, NOW)["wins"], 1)
 
     def test_no_early_credit(self):
@@ -183,37 +185,104 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(ledger.daily(state, NOW)["closed"], 0)
         ledger.resolve(state, NOW + 86400, lambda leg: 1)
         ledger.resolve(state, NOW + 86400, lambda leg: 1)
-        self.assertAlmostEqual(state["cash"], ledger.INITIAL + 40 - t["cost"])
+        self.assertAlmostEqual(state["cash"], ledger.INITIAL + t["qty"] * 2 - t["cost"])
         self.assertEqual(ledger.daily(state, NOW + 86400)["closed"], 1)
         self.assertEqual(ledger.daily(state, NOW)["closed"], 0)
 
-    def test_stop_loss_and_reset(self):
-        state = ledger.empty()
-        state["cash"] += 1000
-        t = dict(trade(), kind=signals.MODEL, proven=True, cost=50, edge=0.1)
-        t["legs"] = t["legs"][:1]
-        self.assertFalse(ledger.enter(state, dict(t, cost=51), NOW))
-        for i in range(4):
-            self.assertTrue(ledger.enter(state, dict(t, key=str(i), event=str(i)), NOW))
-        self.assertFalse(ledger.enter(state, trade(), NOW))
-        ledger.resolve(state, NOW, lambda leg: 0)
-        self.assertAlmostEqual(state["drawdown"], 0.02)
-        self.assertFalse(ledger.enter(state, trade(), NOW))
-        self.assertTrue(ledger.enter(state, trade(), NOW + 86400))
+    @staticmethod
+    def direction(i=0, cost=10):
+        t = trade()
+        leg = dict(t["legs"][0], cost=cost, qty=20)
+        return dict(
+            t,
+            key=str(i),
+            event=str(i),
+            kind=signals.MODEL,
+            legs=[leg],
+            qty=20,
+            proven=False,
+            pilot=True,
+            observe=True,
+            cost=cost,
+            edge=0.1,
+        )
 
-    def test_protect_initial_and_one_per_event(self):
+    def test_starting_budget_cost_slots_and_duplicate_event(self):
         state = ledger.empty()
-        t = dict(trade(), kind=signals.MODEL, cost=10, proven=True, edge=0.1)
-        t["legs"] = t["legs"][:1]
-        self.assertFalse(ledger.enter(state, t, NOW))
-        state["cash"] += 40
-        self.assertFalse(ledger.enter(state, dict(t, proven=False), NOW))
+        self.assertEqual(ledger.budget(state), 300)
+        self.assertFalse(ledger.enter(state, self.direction(cost=10.000001), NOW))
+        t = self.direction()
+        for override in (
+            dict(edge=0.049),
+            dict(eligible=False),
+            dict(pilot=False),
+            dict(observe=False),
+            dict(cost=9),
+        ):
+            self.assertFalse(ledger.enter(state, dict(t, **override), NOW))
         self.assertTrue(ledger.enter(state, t, NOW))
-        self.assertEqual(ledger.budget(state), 0)
-        state["cash"] += 40
+        self.assertEqual(ledger.budget(state), 290)
         self.assertFalse(ledger.enter(state, dict(t, key="other"), NOW))
-        self.assertTrue(ledger.enter(state, dict(t, key="new", event="new"), NOW))
-        self.assertGreaterEqual(state["cash"], ledger.INITIAL)
+        for i in range(1, 10):
+            self.assertTrue(ledger.enter(state, self.direction(i, 3), NOW))
+        self.assertFalse(ledger.enter(state, self.direction(10, 1), NOW))
+        self.assertEqual(ledger.summary(state, NOW)["active"], 10)
+        ledger.close(state, state["orders"][0], 1, NOW)
+        self.assertEqual(ledger.budget(state), 273)
+        self.assertFalse(ledger.enter(state, dict(t, key="duplicate"), NOW))
+        self.assertTrue(
+            ledger.enter(state, dict(self.direction(11), pilot=False, proven=True), NOW)
+        )
+
+    def test_daily_stop_latches_and_resets_at_beijing_midnight(self):
+        state = ledger.empty()
+        midnight = (NOW + 28800) // 86400 * 86400 + 86400 - 28800
+        for i in range(4):
+            self.assertTrue(ledger.enter(state, self.direction(i), NOW))
+        for order in state["orders"][:3]:
+            ledger.close(state, order, 0, NOW)
+        self.assertFalse(ledger.enter(state, trade(), NOW))
+        ledger.close(state, state["orders"][3], 1, NOW)
+        self.assertFalse(ledger.enter(state, self.direction(5), midnight - 1))
+        self.assertTrue(ledger.enter(state, self.direction(5), midnight))
+        self.assertAlmostEqual(state["drawdown"], 0.003)
+
+    def test_lifetime_reserves_pending_cost_and_survives_restart(self):
+        state = ledger.empty()
+        for i in range(10):
+            self.assertTrue(ledger.enter(state, self.direction(i), NOW))
+        ledger.close(state, state["orders"][0], 0, NOW)
+        self.assertEqual(ledger.risk(state, NOW)["next_limit"], 0)
+        self.assertFalse(ledger.enter(state, self.direction(11, 1), NOW))
+        ledger.resolve(state, NOW, lambda leg: 0)
+        self.assertEqual(ledger.summary(state, NOW)["pnl"], -100)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "test.db")
+            Store(path).put("ledger", state)
+            reloaded = Store(path).get("ledger")
+            self.assertTrue(reloaded["loss_stop"])
+            self.assertFalse(ledger.enter(reloaded, trade(), NOW + 86400))
+            self.assertFalse(ledger.enter(reloaded, self.direction(12), NOW + 86400))
+
+    def test_only_forward_sample_shortage_permits_pilot(self):
+        m = dict(market(), category="天气")
+        base = {"天气": dict(slope=1, intercept=-2, updated=NOW, ready=True, version=2)}
+        for evidence_row, expected in [
+            ({"passed": False, "pilot": True}, True),
+            ({"passed": True}, True),
+            ({"passed": False}, False),
+        ]:
+            packets = signals.scan(
+                [m],
+                quotes([m], prices=(0.5, 0.51)),
+                NOW,
+                base,
+                {"天气": {"No": evidence_row}},
+            )[0]
+            t = next(p for p in packets if p["kind"] == signals.MODEL)
+            self.assertEqual(t["qty"], 10)
+            self.assertLessEqual(t["cost"], 10)
+            self.assertEqual(ledger.allowed(ledger.empty(), t, NOW), expected)
 
     def test_pair_requires_verified_same_condition_and_positive_margin(self):
         for key in ("id", "condition", "side", "token"):
@@ -259,7 +328,13 @@ class TestLedger(unittest.TestCase):
 class TestModel(unittest.TestCase):
     def test_holdout_no_leaks(self):
         rows = [
-            dict(event=str(i), price=0.42, label=i % 2, at=i * 86400, known=i * 86400 + 60)
+            dict(
+                event=str(i),
+                price=0.42,
+                label=i % 2,
+                at=i * 86400,
+                known=i * 86400 + 60,
+            )
             for i in range(400)
         ]
         rows[10]["known"] = 350 * 86400
@@ -373,6 +448,8 @@ class TestEvidence(unittest.TestCase):
         rows["other"] = dict(rows["0"], leg=dict(side="Yes"))
         r = self.result(rows)
         self.assertEqual((r["count"], r["waiting"], r["overdue"]), (60, 3, 2))
+        self.assertFalse(r["pilot"])
+        self.assertTrue(evidence.report(rows, NOW)["天气"]["Yes"]["pilot"])
         self.assertFalse(r["passed"])
         self.assertFalse(evidence.report(rows, NOW)["天气"]["Yes"]["passed"])
 
@@ -390,6 +467,7 @@ class TestEvidence(unittest.TestCase):
         r = self.result(rows)
         self.assertGreater(r["pnl"], 0)
         self.assertLess(r["lower"], 0)
+        self.assertFalse(r["pilot"])
         self.assertFalse(r["passed"])
 
     def test_adjustment_toward_market_and_tracking_continues(self):
@@ -407,12 +485,13 @@ class TestEvidence(unittest.TestCase):
         self.assertTrue(t["observe"])
         self.assertFalse(t["eligible"])
 
-    def test_recheck_and_settle_observations_without_account_change(self):
+    def test_pilot_recheck_dedup_and_settle_only_once(self):
         with tempfile.TemporaryDirectory() as d:
             w = Worker(Store(os.path.join(d, "study.db")))
             m = dict(market(), category="天气")
             w.store.put(
-                "model:天气", dict(version=2, updated=NOW, slope=1, intercept=-2, ready=True)
+                "model:天气",
+                dict(version=2, updated=NOW, slope=1, intercept=-2, ready=True),
             )
             q = quotes([m], prices=(0.5, 0.51))
             q2 = quotes([m], NOW + 1, prices=(0.5, 0.51))
@@ -426,15 +505,45 @@ class TestEvidence(unittest.TestCase):
                 w.process([m], "天气")
                 w.process([m], "天气")
             self.assertEqual(len(w.store.get("trial:orders")), 1)
+            state = w.store.get("ledger")
+            self.assertEqual(len(state["orders"]), 1)
+            order = state["orders"][0]
+            self.assertTrue(order["pilot"])
+            self.assertFalse(order["proven"])
+            self.assertEqual(order["qty"], 10)
+            self.assertEqual(state["cash"], ledger.INITIAL - order["cost"])
+            self.assertEqual(ledger.summary(state, NOW)["pnl"], 0)
             with (
                 patch("quant.worker.time.time", return_value=NOW + 90000),
-                patch("quant.feed.payout", side_effect=[None, 1]) as payoff,
+                patch("quant.feed.payout", side_effect=[None, None, 1, 1]) as payoff,
             ):
                 w.settle()
                 self.assertIsNone(w.store.get("trial:orders")["10"]["closed"])
                 w.settle()
                 w.settle()
-                self.assertEqual(payoff.call_count, 2)
+                self.assertEqual(payoff.call_count, 4)
             self.assertEqual(w.store.get("trial:orders")["10"]["payout"], 1)
+            final = w.store.get("ledger")
+            self.assertEqual(len(final["orders"]), 1)
+            self.assertEqual(final["cash"], ledger.INITIAL + order["qty"] - order["cost"])
+            self.assertEqual(ledger.budget(final), 300)
+
+    def test_v2_observations_never_become_retroactive_orders(self):
+        with tempfile.TemporaryDirectory() as d:
+            w = Worker(Store(os.path.join(d, "study.db")))
+            m = dict(market(), category="天气")
+            w.store.put(
+                "model:天气",
+                dict(version=2, updated=NOW, slope=1, intercept=-2, ready=True),
+            )
+            existing = {
+                "10": dict(group="天气", leg=dict(side="No"), opened=NOW - 300, closed=None)
+            }
+            w.store.put("trial:orders", existing)
+            with (
+                patch("quant.worker.time.time", return_value=NOW),
+                patch("quant.feed.books", return_value=quotes([m], prices=(0.5, 0.51))),
+            ):
+                w.process([m], "天气")
             self.assertEqual(w.store.get("ledger")["orders"], [])
-            self.assertEqual(w.store.get("ledger")["cash"], ledger.INITIAL)
+            self.assertEqual(w.store.get("trial:orders"), existing)
