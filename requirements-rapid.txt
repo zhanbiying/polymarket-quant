@@ -1,0 +1,4 @@
+websockets>=15.0.1,<16
+lightgbm==4.6.0
+catboost==1.2.10
+python-socks>=2.5,<3

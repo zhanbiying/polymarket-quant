@@ -705,3 +705,21 @@ footer {
     font-size: 14px;
   }
 }
+.rapid-entry {
+  display:flex; gap:10px; align-items:center; margin-bottom:16px; padding:14px 18px;
+  color:var(--blue); font-weight:650; font-size:14px;
+}
+.rapid-entry span { flex:1;color:var(--dim);font-size:13px;font-weight:450; }
+.rapid-entry svg { width:16px;color:inherit; }
+@media(min-width:821px) and (max-width:1190px) {
+  .navrow {gap:2%}
+  nav button {padding-inline:8px}
+}
+@media(min-width:821px) and (max-width:980px) {
+  nav button {font-size:13px; padding-inline:6px}
+  nav svg {display:none}
+}
+@media(max-width:560px) {
+  .rapid-entry {padding:12px;gap:6px;font-size:13px}
+  .rapid-entry span {font-size:11px}
+}

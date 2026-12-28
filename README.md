@@ -1,6 +1,6 @@
 # Polymarket Quant
 
-这是独立的中文模拟研究台。默认使用 10,000 美元虚拟资金，服务仅绑定本机。它不接受钱包密钥，没有签名、真实下单或提现路径。公开数据来自 Polymarket，未与其他项目共享账本。
+这是独立的中文模拟研究台。V3 使用 10,000 美元虚拟资金，极速模拟另设 1,000 美元独立账本，服务仅绑定本机。它不接受钱包密钥，没有签名、真实下单或提现路径。公开数据来自 Polymarket，未与其他项目共享账本。
 
 ## 本机使用
 
@@ -12,14 +12,27 @@
 test -f .env || (umask 077 && printf 'QUANT_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env)
 docker compose up -d --build --wait
 docker compose ps
-docker compose logs --tail 40 web
+docker compose logs --tail 40 web rapid
 ```
 
 - 使用 `docker compose stop` 暂停服务，使用 `docker compose start` 继续。数据库保存在命名卷 quant-db。请保留 .env 和卷。
 - 服务按 unless-stopped 策略重启，电脑关机、休眠或 Docker 退出期间无法采集。系统不补造停机期间的盘口或成交。
 - Web 和数据库上限分别为 0.55 核、384 MiB 和 0.5 核、320 MiB。Web 端口 8765，PostgreSQL 端口 55439，均只监听 127.0.0.1。没有公网鉴权，请勿直接对外开放。
-- 交易状态由一个进程顺序更新。同一库只能运行一个 Web 实例、一个 worker。不要和开发模式同时启动。
+- 同一库只运行一个 Web 实例和一个极速模拟进程。两套模拟各自记账。不要和开发模式同时启动。
 - 初始资金仅作记账。没有通过筛选时可以长期零成交。模拟建议观察至少 30 天，再分别检查各策略的独立成交数量、真实可执行性、盈利分布与回撤。
+
+## 极速模拟
+
+在导航栏打开 [极速模拟](http://127.0.0.1:8765/#rapid)。Docker Compose 会启动独立的 rapid 服务，上限为 0.35 核、384 MiB、60 个进程或线程，沿用 PostgreSQL。关闭浏览器后仍会采集。总览的暂停开关对两套模拟生效，极速页的暂停只控制本页。暂停期间继续核对已记录的结果。
+
+- 监测 BTC、ETH、SOL、XRP、DOGE、BNB、HYPE 的 [5 分钟](https://polymarket.com/crypto/5M)和 [15 分钟](https://polymarket.com/crypto/15M)涨跌场次。每轮按起止时间和币种匹配，最多 14 场。倒计时指合约的截止时间，结果以官方确认时间为准。
+- 通过 [Polymarket WebSocket](https://docs.polymarket.com/market-data/realtime-data) 读盘口，推送中断时尝试 REST 补报。开仓要求两边快照不超过 6 秒、时间差不超过 3 秒。页面每 5 秒读快照，超过 30 秒会提示延迟。数据不全时跳过，不补造成交。
+- 预热 30 秒后，每场记录一次预测。以涨侧中间价为基础，叠加三档深度不平衡 × 0.065、10 秒中价变化 × 0.35、30 秒变化 × 0.18，调整幅度上限为 ±0.12。概率限制在 1%～99%。这是未经验证的试验规则。
+- 两个周期分别每 10 分钟取最新 3,000 条已确认记录，剔除平分。满 140 条后按截止时间分组，末约 25% 作验证。训练只使用验证首个信号之前已结算的样本，并检查类别和独立时段数量。LightGBM 和 CatBoost 同时与市场中价、盘口动量比较 Brier 均方误差。模型必须严格优于两项基准才会重新拟合并接管，否则继续使用盘口动量。此比较只衡量样本中的概率误差，不保证未来收益。
+- 每场最多模拟成交一笔。报价须在 0.10～0.90 美元，每档最多使用显示量的 10%，按实际吃单档位估计成本。包含[市场手续费](https://docs.polymarket.com/trading/fees)与每份 0.001 美元缓冲，合计 5～10 美元，净优势须达到每份 0.035 美元。等待至少 1 秒，用两侧更新后的报价复核，价格变差、费率未知、深度不足或临近截止均跳过。
+- 最多 7 笔未结算，单日净亏损上限 30 美元、累计上限 100 美元，先预留未结算成本。剩余额度可能提前阻止开仓。模拟权益按已结算盈亏更新，可用资金另扣未结算成本。
+- 到期后按市场编号约每 10 秒检查一次，最多并发 3 个，优先有持仓的场次。核对合约和官方最终结果后仅结算一次。未成交的观察样本也会核对，用于训练和预测命中率。按北京时间确认的小时统计最近 24 小时命中、成交胜率、净盈亏及小时内最大回撤。平分按每份 0.5 美元结算，不计方向命中。
+- 数据表 rapid_rounds 按合约唯一保存观察、模拟成交与结算，重启后继续检查未结算的场次。使用 snapshots 中的 rapid 和 rapid_paused 发布页面状态，V3 的 ledger 独立保留。备份时请备份整个数据库。
 
 ## 采集范围
 
@@ -75,14 +88,14 @@ Python 3.12+、Node 22。以下命令在项目根目录执行。
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt -r requirements-rapid.txt httpx
 (cd frontend && npm ci && npm run build)
 .venv/bin/python -m unittest discover -s tests
 ```
 
 独立开发库使用 `.venv/bin/python -m uvicorn quant.main:app --port 8766`，未配置 DATABASE_URL 时存入 data/quant.sqlite。需要使用 PostgreSQL 时先停 Web 容器，再执行 `./start-local.sh`。浏览器冒烟测试使用 playwright-core，可通过 CHROME_PATH 和 BASE_URL 设置本地 Chrome 路径和地址。该测试只读页面。
 
-公开状态接口为 `GET /api/state` 和 `GET /api/health`。本机控制接口仅支持 pause、resume、refresh 三项模拟操作。
+开发时可在同一数据库环境另开进程运行 `.venv/bin/python -m quant.rapid_worker`，先停止指向该库的同类容器。状态接口为 `GET /api/state`、`GET /api/rapid` 和 `GET /api/health`。同源控制接口 `POST /api/control/{action}` 要求请求头 `X-Paper-Control: 1`。支持 pause、resume、refresh、rapid-pause 和 rapid-resume。
 
 ## 将本机模拟实例首次迁到服务器
 
@@ -90,7 +103,7 @@ python3 -m venv .venv
 
 1. 通过主机控制台确认 SSH 主机指纹，在本机 data/server_known_hosts 中单独保存已核对的公钥记录。非默认端口使用带端口的主机记录。
 2. 在本机项目目录设置环境变量 PM_TARGET（值为 SSH 用户名@服务器地址）和可选的 PM_PORT（默认 22）。也可以把用户名及主机地址写入 data/deploy-target。文件内只存目标地址，不存密码。
-3. 先确认本机 web、db 均运行，当前版本与 origin/main 一致。执行 `./Deploy.command`，在本机终端完成 SSH 登录。先构建镜像、测试行情接口并确认远程库为空。随后短暂停止本机模拟，备份 PostgreSQL 至 data/backups，将所有记录传入远程 PostgreSQL，并比对记录数及内容校验值。
+3. 先确认本机 web、db 均运行，当前版本与 origin/main 一致。执行 `./Deploy.command`，在本机终端完成 SSH 登录。先构建镜像、测试行情接口并确认远程库为空。随后短暂停止本机两套模拟，备份 PostgreSQL 至 data/backups，将所有记录传入远程 PostgreSQL，并比对记录数及内容校验值。
 4. 切换前如遇导入或校验失败，脚本会尝试恢复本机。启动远程 web 后若验证失败或连接中断，请先检查远程服务是否已启动，防止两个进程独立交易。出现同名目录或数据库卷时脚本会停止，不覆盖已有数据。
 5. 切换完成后远程容器接管轮询、模拟及复盘。执行 `./Dashboard.command` 保持终端窗口打开，在本机访问 [远程面板](http://127.0.0.1:8766/)。关闭隧道不会停止服务器任务。远程服务的 8765 和数据库的 55439 仍只绑定服务器本机。
 

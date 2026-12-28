@@ -1,7 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from "vue";
+import Rapid from "./Rapid.vue";
 import Icon from "./Icon.vue";
-const pages = ["运行总览", "套利扫描", "概率模型", "钱包追踪", "模拟账本"];
+const pages = ["运行总览", "套利扫描", "概率模型", "钱包追踪", "模拟账本", "极速模拟"];
 const page = ref(0),
   data = ref(),
   error = ref(""),
@@ -114,7 +115,7 @@ async function action(cmd) {
 }
 function go(i) {
   page.value = i;
-  window.location.hash = ["overview", "scanner", "models", "wallets", "ledger"][
+  window.location.hash = ["overview", "scanner", "models", "wallets", "ledger", "rapid"][
     i
   ];
   window.scrollTo(0, 0);
@@ -122,16 +123,17 @@ function go(i) {
 function route() {
   page.value = Math.max(
     0,
-    ["#overview", "#scanner", "#models", "#wallets", "#ledger"].indexOf(
+    ["#overview", "#scanner", "#models", "#wallets", "#ledger", "#rapid"].indexOf(
       location.hash,
     ),
   );
+  if (page.value !== 5 && timer) load();
 }
 onMounted(() => {
   route();
   window.addEventListener("hashchange", route);
-  load();
-  timer = setInterval(load, 10000);
+  if (page.value !== 5) load();
+  timer = setInterval(() => { if (page.value !== 5) load(); }, 10000);
 });
 onUnmounted(() => {
   clearInterval(timer);
@@ -166,6 +168,8 @@ onUnmounted(() => {
   </header>
   <div v-if="note" class="toast" role="status">{{ note }}</div>
   <main>
+    <Rapid v-if="page === 5" />
+    <template v-else>
     <div v-if="error" class="warning">{{ error }}</div>
     <div class="title">
       <div>
@@ -196,6 +200,7 @@ onUnmounted(() => {
         }}
       </div>
       <template v-if="page === 0">
+        <a class="rapid-entry panel" href="#rapid" @click.prevent="go(5)"><Icon name="极速模拟" />极速模拟<span>7 个币种 · 5 / 15 分钟 · 独立模拟账户</span><Icon name="arrow" /></a>
         <section class="hero">
           <div class="balance">
             <small>模拟账户权益 · 已结算</small
@@ -725,5 +730,6 @@ onUnmounted(() => {
       </footer>
     </template>
     <section v-else class="panel empty">正在读取本机研究数据…</section>
+    </template>
   </main>
 </template>

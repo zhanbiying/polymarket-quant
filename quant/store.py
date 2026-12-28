@@ -38,7 +38,7 @@ class Store:
 
     def dashboard(self):
         rows = self.execute(
-            "SELECT name, payload FROM snapshots WHERE substr(name, 1, 9) <> ?",
+            "SELECT name, payload FROM snapshots WHERE name <> 'rapid' AND substr(name, 1, 9) <> ?",
             ("training:",),
             many=True,
         )

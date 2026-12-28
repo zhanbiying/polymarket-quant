@@ -19,11 +19,13 @@ socket=$(mktemp -d /tmp/pqdeploy.XXXXXXXX)
 ssh_opts=(-p "$PORT" -S "$socket/ssh" -o ConnectTimeout=16 -o StrictHostKeyChecking=yes
           -o UserKnownHostsFile="$PWD/data/server_known_hosts" -o ServerAliveInterval=15)
 remote() { ssh "${ssh_opts[@]}" -o BatchMode=yes "$PM_TARGET" "$@"; }
+services=(web)
+if docker compose ps --status running --services | grep -qx rapid; then services+=(rapid); fi
 resume=0
 on_exit() {
     if [[ $resume = 1 ]]; then
         echo "尚未启动远程进程，恢复本机模拟。"
-        docker compose start web || echo "请检查本机 Web 服务。"
+        docker compose start "${services[@]}" || echo "请检查本机 Web 服务。"
     fi
     ssh "${ssh_opts[@]}" -O exit "$PM_TARGET" >/dev/null 2>&1 || true
     rmdir "$socket" 2>/dev/null || true
@@ -49,7 +51,7 @@ cd /opt/polymarket-quant
 umask 077
 secret=$(openssl rand -hex 24)
 printf "QUANT_DB_PASSWORD=%s\n" "$secret" > .env
-docker compose build web
+docker compose build web rapid
 docker compose up -d --wait db
 docker compose run --no-deps --rm -T web python -c "from quant import feed; m=feed.page(limit=4)[0]; assert m and feed.books(m); print(\"Verified market feed\")"
 tables=$(docker compose exec -T db psql -U quant -d quant -Atc "select count(*) from pg_tables where schemaname=current_schema()")
@@ -57,7 +59,7 @@ test "$tables" = 0'
 mkdir -p data/backups
 file="data/backups/cutover-$(date +%Y%m%d-%H%M%S).dump"
 resume=1
-docker compose stop -t 40 web
+docker compose stop -t 40 "${services[@]}"
 docker compose exec -T db pg_dump -U quant -d quant --no-owner --no-privileges -Fc > "$file"
 test -s "$file"
 sql="select count(*),md5(string_agg(name||':'||payload,',' order by name collate \"C\")) from snapshots;"
@@ -68,7 +70,7 @@ test -n "$before" && test "$before" = "$after" || { echo "数据不一致，终�
 echo "数据库记录数和校验值一致 $after"
 # The server may start even if SSH disconnects. Avoid automatic double processing.
 resume=0
-remote 'cd /opt/polymarket-quant && docker compose up -d --no-build --wait web && docker compose ps'
+remote 'cd /opt/polymarket-quant && docker compose up -d --no-build --wait web rapid && docker compose ps'
 remote 'cd /opt/polymarket-quant && docker compose exec -T web python -' <<'PY'
 import time, http.client, json
 first=time.time()

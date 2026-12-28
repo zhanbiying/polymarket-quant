@@ -25,9 +25,31 @@ async function main() {
         "概率模型",
         "钱包追踪",
         "模拟账本",
+        "极速模拟",
       ]) {
         await p.locator("nav").getByText(name, { exact: true }).click();
         await p.locator("h1").getByText(name).waitFor({ timeout: 3000 });
+        if (name === "极速模拟") {
+          await p.locator(".rapid .buttons").waitFor({ timeout: 6000 });
+          if (await p.locator(".rapid .summary").count()) {
+            const panel = p.locator(".rapid");
+            assert.match(await panel.innerText(), /独立本金 \$1,000\.00/);
+            for (const m of [5, 15]) {
+              await panel
+                .getByRole("button", { name: m + " 分钟", exact: true })
+                .click();
+              const links = panel.locator(".grid").first().locator("tbody a");
+              assert.equal(await links.count(), 7);
+              assert.ok(
+                (await links.first().getAttribute("href")).includes(
+                  "-" + m + "m-",
+                ),
+              );
+            }
+          } else {
+            await p.locator(".rapid .empty").waitFor();
+          }
+        }
         assert(
           await p.evaluate(
             () => document.documentElement.scrollWidth <= innerWidth + 1,
@@ -44,7 +66,7 @@ async function main() {
           assert.match(await r.getAttribute("class"), /picked/);
         }
       }
-      console.log(width, "5 pages OK");
+      console.log(width, "6 pages OK");
       await p.close();
     }
     assert.deepEqual(errors, []);

@@ -1,3 +1,4 @@
+import json
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -51,6 +52,24 @@ def application(store=None, run=True):
             account=ledger.summary(db.get("ledger", ledger.empty()), now),
         )
 
+    @app.get("/api/rapid")
+    def rapid():
+        db = app.state.db
+        now = int(time.time())
+        records = db.execute(
+            "SELECT name,payload FROM snapshots WHERE name IN ('rapid','rapid_paused','paused')", many=True
+        )
+        flags = {name: json.loads(value) for name, value in records}
+        snapshot = flags.get("rapid", {})
+        return dict(
+            mode="paper",
+            now=now,
+            snapshot=snapshot,
+            stale=now - snapshot.get("at", 0) > 30,
+            paused=flags.get("rapid_paused", False),
+            global_paused=flags.get("paused", False),
+        )
+
     @app.post("/api/control/{action}")
     def change(action: str, request: Request):
         if (
@@ -62,6 +81,8 @@ def application(store=None, run=True):
         with worker.control:
             if action in ("pause", "resume"):
                 worker.store.put("paused", action == "pause")
+            elif action in ("rapid-pause", "rapid-resume"):
+                worker.store.put("rapid_paused", action == "rapid-pause")
             elif action == "refresh":
                 if time.monotonic() - worker.last_refresh < 10:
                     raise HTTPException(429)

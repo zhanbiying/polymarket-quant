@@ -38,5 +38,24 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
+  rapid:
+    build:
+      context: .
+      dockerfile: Dockerfile.rapid
+    environment:
+      DATABASE_URL: postgresql://quant:${QUANT_DB_PASSWORD:?Create .env first}@db:5432/quant
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.35
+    pids_limit: 60
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+
 volumes:
   quant-db:
