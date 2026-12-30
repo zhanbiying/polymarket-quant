@@ -258,7 +258,7 @@ onUnmounted(() => {
           <div class="head">
             <h2>V{{ risk.version }} 模拟风控</h2>
             <span class="badge" :class="{ yes: !data.paused && !risk.block }">
-              {{ data.paused ? "模拟已暂停" : risk.block ? "停止开仓" : "允许验证期试单" }}
+              {{ data.paused ? "模拟已暂停" : risk.block ? "停止开仓" : "仅限已验证信号" }}
             </span>
           </div>
           <div class="risk-grid">
@@ -274,7 +274,7 @@ onUnmounted(() => {
           <p v-if="risk.block" class="sub down">{{ risk.block }}。原仓位继续结算。</p>
           <p class="sub">
             当日净亏损达 {{ usd(risk.daily_stop) }} 或累计净亏损达 {{ usd(risk.total_stop) }} 时停止开仓。
-            已有仓位仍可能产生损失。试单在开仓时扣除现金，结算后才更新权益。
+            已有仓位仍可能产生损失。模拟成交在开仓时扣除现金，结算后才更新权益。
           </p>
         </section>
         <div class="tiles">
@@ -508,7 +508,7 @@ onUnmounted(() => {
           <p class="sub">
             滚动验证胜出 {{ data.models[subject]?.fold_wins ?? "—" }}/3 期。Brier 越低，历史概率误差越小。
             距截止 20 至 28 小时、预期净价差至少 5¢ 的信号经二次核价后，每个事件只跟踪一次。
-            验证期内符合风控的信号可小额模拟成交。下表含仅观察记录，账户盈亏只按账本成交计算。
+            验证期只观察，通过前瞻验证才允许模拟开仓。下表含仅观察记录，账户盈亏只按账本成交计算。
           </p>
           <div class="grid">
             <table>

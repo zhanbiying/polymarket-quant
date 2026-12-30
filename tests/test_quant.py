@@ -136,8 +136,8 @@ class TestSignals(unittest.TestCase):
         base["version"] = 2
         self.assertTrue(test()[0]["eligible"])
         self.assertTrue(test()[0]["observe"])
-        self.assertTrue(test()[0]["pilot"])
-        self.assertTrue(ledger.allowed(ledger.empty(), test()[0], NOW))
+        self.assertFalse(test()[0].get("pilot"))
+        self.assertFalse(ledger.allowed(ledger.empty(), test()[0], NOW))
         base["updated"] -= 86401
         self.assertFalse(test())
 
@@ -200,8 +200,8 @@ class TestLedger(unittest.TestCase):
             kind=signals.MODEL,
             legs=[leg],
             qty=20,
-            proven=False,
-            pilot=True,
+            proven=True,
+            pilot=False,
             observe=True,
             cost=cost,
             edge=0.1,
@@ -215,7 +215,7 @@ class TestLedger(unittest.TestCase):
         for override in (
             dict(edge=0.049),
             dict(eligible=False),
-            dict(pilot=False),
+            dict(proven=False, pilot=True),
             dict(observe=False),
             dict(cost=9),
         ):
@@ -264,11 +264,11 @@ class TestLedger(unittest.TestCase):
             self.assertFalse(ledger.enter(reloaded, trade(), NOW + 86400))
             self.assertFalse(ledger.enter(reloaded, self.direction(12), NOW + 86400))
 
-    def test_only_forward_sample_shortage_permits_pilot(self):
+    def test_only_passed_forward_validation_allows_entry(self):
         m = dict(market(), category="天气")
         base = {"天气": dict(slope=1, intercept=-2, updated=NOW, ready=True, version=2)}
         for evidence_row, expected in [
-            ({"passed": False, "pilot": True}, True),
+            ({"passed": False, "pilot": True}, False),
             ({"passed": True}, True),
             ({"passed": False}, False),
         ]:
@@ -449,7 +449,7 @@ class TestEvidence(unittest.TestCase):
         r = self.result(rows)
         self.assertEqual((r["count"], r["waiting"], r["overdue"]), (60, 3, 2))
         self.assertFalse(r["pilot"])
-        self.assertTrue(evidence.report(rows, NOW)["天气"]["Yes"]["pilot"])
+        self.assertFalse(evidence.report(rows, NOW)["天气"]["Yes"]["pilot"])
         self.assertFalse(r["passed"])
         self.assertFalse(evidence.report(rows, NOW)["天气"]["Yes"]["passed"])
 
@@ -506,27 +506,18 @@ class TestEvidence(unittest.TestCase):
                 w.process([m], "天气")
             self.assertEqual(len(w.store.get("trial:orders")), 1)
             state = w.store.get("ledger")
-            self.assertEqual(len(state["orders"]), 1)
-            order = state["orders"][0]
-            self.assertTrue(order["pilot"])
-            self.assertFalse(order["proven"])
-            self.assertEqual(order["qty"], 10)
-            self.assertEqual(state["cash"], ledger.INITIAL - order["cost"])
-            self.assertEqual(ledger.summary(state, NOW)["pnl"], 0)
+            self.assertFalse(state["orders"])
             with (
                 patch("quant.worker.time.time", return_value=NOW + 90000),
-                patch("quant.feed.payout", side_effect=[None, None, 1, 1]) as payoff,
+                patch("quant.feed.payout", side_effect=[None, 1]) as payoff,
             ):
                 w.settle()
                 self.assertIsNone(w.store.get("trial:orders")["10"]["closed"])
                 w.settle()
                 w.settle()
-                self.assertEqual(payoff.call_count, 4)
+                self.assertEqual(payoff.call_count, 2)
             self.assertEqual(w.store.get("trial:orders")["10"]["payout"], 1)
-            final = w.store.get("ledger")
-            self.assertEqual(len(final["orders"]), 1)
-            self.assertEqual(final["cash"], ledger.INITIAL + order["qty"] - order["cost"])
-            self.assertEqual(ledger.budget(final), 300)
+            self.assertEqual(w.store.get("ledger")["cash"], ledger.INITIAL)
 
     def test_v2_observations_never_become_retroactive_orders(self):
         with tempfile.TemporaryDirectory() as d:

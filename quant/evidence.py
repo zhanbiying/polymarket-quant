@@ -76,7 +76,7 @@ def report(rows, now):
             reason = "等待结算完整"
         elif n < MIN_EVENTS or days < MIN_DAYS:
             reason = "积累独立事件"
-            pilot = True
+            # Validation samples cannot spend account cash.
         elif day(now) - max(by_day) > MIN_DAYS:
             reason = "近期样本不足"
         elif pnl <= 0 or lower <= 0:

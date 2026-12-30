@@ -24,7 +24,7 @@ def quote(m, side, books, now, qty=SHARES):
         m["end"] <= now
         or not book
         or m["rate"] is None
-        or not -2 <= now - book["ts"] <= 30
+        or not -1 <= now - book["ts"] <= 6
         or not 0 < book["minimum"] <= qty
     ):
         return None
@@ -167,14 +167,7 @@ def scan(markets, books, now, models, evidence=None):
                         if not trade["eligible"]:
                             forecast["status"] = "校正后价差不足"
                         elif not trade["proven"]:
-                            # Only a lack of independent samples admits a pilot.
-                            # Failed or stale forward evidence stays observation-only.
-                            trade["pilot"] = not track or track.get("pilot", False)
-                            forecast["status"] = (
-                                "验证期试单待复核"
-                                if trade["pilot"]
-                                else track.get("reason", "仅观察")
-                            )
+                            forecast["status"] = track.get("reason", "积累独立事件") + " · 仅观察"
                         else:
                             forecast["status"] = "待风控复核"
                         forecast["event"] = trade["event"]

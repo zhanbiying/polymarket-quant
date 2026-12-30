@@ -286,7 +286,7 @@ onUnmounted(() => {
         </div>
         <p class="sub">
           Brier
-          误差越低越好。样本不足时使用未验证的盘口与动量规则试单。预测概率不代表实际收益。
+          误差越低越好。{{ model.verified ? "通过前瞻验证" : "仅观察，未通过前瞻验证禁止开仓" }}。预测概率不代表实际收益。
         </p>
       </section>
       <section class="panel">

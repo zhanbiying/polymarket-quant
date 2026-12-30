@@ -39,7 +39,7 @@ def candidate(m, books, x, now, trained):
     return dict(at=now, x=x, p=p, model=stats["using"], leg=leg, ts=[books[t]["ts"] for t in m["tokens"]])
 
 
-def confirm(m, idea, books, now, summary):
+def confirm(m, idea, books, now, summary, fresh=None):
     """One attempt per interval. A signal without a fill remains a labelled observation."""
     order = idea["leg"]
     if not order:
@@ -50,12 +50,38 @@ def confirm(m, idea, books, now, summary):
         return None, "已过复核窗口"
     if any(books[t]["ts"] <= ts for t, ts in zip(m["tokens"], idea["ts"])):
         return None, "等待新报价"
-    new = rapid.choose(m, books, now, idea["p"])
+    if not fresh or fresh["at"] < idea["at"] + 1 or not 0 <= now - fresh["at"] <= 2:
+        return None, "预测失效"
+    if not usable(m, books, now) or fresh["model"] != idea["model"]:
+        return None, "行情或模型变更"
+    new = rapid.choose(m, books, now, fresh["p"])
     if not new or new["side"] != order["side"] or new["cost"] / new["qty"] > order["cost"] / order["qty"] + 1e-9:
         return None, "复核价格或优势变化"
     if new["cost"] > summary["capacity"]:
         return None, "剩余风险额度不足"
     return dict(new, opened=int(now)), "模拟成交"
+
+
+def forward_ok(rows):
+    # One signal per time bucket. All outcomes must be known before validating.
+    used = set()
+    results = []
+    for end, closed, raw in rows:
+        if closed is None:
+            return False
+        if end in used:
+            continue
+        used.add(end)
+        import json
+
+        r = json.loads(raw)
+        o = r["shadow"]
+        results.append(o["qty"] * (r["label"] if o["side"] == "Up" else 1 - r["label"]) - o["cost"])
+    if len(used) < 60 or len({(e + 28800) // 86400 for e in used}) < 14:
+        return False
+    import statistics
+
+    return statistics.mean(results) > 2 * statistics.stdev(results) / len(results) ** 0.5
 
 
 class RapidStore(Store):
@@ -174,7 +200,9 @@ class Engine:
             if not self.markets:
                 raise ValueError("empty directory")
 
-        self.job("目录", now, 20, (lambda: directory(expected)) if len(self.markets) < len(expected) else None, accept)
+        self.job(
+            "目录", now, 8, (lambda: directory(expected)) if len(self.markets) < len(expected) else None, accept
+        )
         self.stream.watch(self.markets.values())
         return expected
 
@@ -185,6 +213,16 @@ class Engine:
                 continue
 
             def accept(result, m=m):
+                fit, stats = result
+                stats["verified"] = False
+                if fit:
+                    rows = self.db.execute(
+                        """SELECT ends,closed,payload FROM rapid_rounds
+                        WHERE minutes=? AND policy=? AND ends BETWEEN ? AND ? ORDER BY ends,slug""",
+                        (m, stats["using"], int(now) - 90 * 86400, int(now) - 3600),
+                        many=True,
+                    )
+                    stats["verified"] = forward_ok(rows)
                 self.fits[m] = result
                 self.trained[m] = int(time.time())
 
@@ -206,6 +244,12 @@ class Engine:
         self.job("备用行情", now, 4, (lambda: feed.books(missing)) if missing else None, accept)
         if not missing:
             self.errors.pop("备用行情", None)
+        if self.markets and not any(
+            usable(m, live, now) or usable(m, self.rest, now) for m in self.markets.values()
+        ):
+            self.errors["时效"] = "无新鲜双边行情，自动重连及补采中"
+        else:
+            self.errors.pop("时效", None)
         return live
 
     def observe(self, m, books, now, row):
@@ -243,11 +287,22 @@ class Engine:
         now = time.time()
         if not usable(m, books, now) or now >= m["end"] - 15:
             return
-        order, status = confirm(m, idea, books, now, summary)
+        horizon = m["minutes"]
+        fit, stats = self.fits[horizon]
+        fresh = candidate(m, books, x, now, (fit, stats))
+        order, status = confirm(m, idea, books, time.time(), summary, fresh)
         if status == "等待新报价":
             return
         r = {k: m[k] for k in ("slug", "id", "tokens", "condition", "end", "coin", "minutes")}
-        r.update({k: idea[k] for k in ("x", "at", "model", "p")})
+        r.update({k: fresh[k] for k in ("x", "at", "model", "p")})
+        row.update(p=fresh["p"], model=fresh["model"])
+        if order:
+            if fit and now - self.trained.get(horizon, 0) < 1200:
+                r.update(policy=stats["using"], shadow=order)
+            if not (fit and stats.get("verified") and r.get("policy")):
+                order, status = None, "尚未验证 · 仅观察"
+            elif any(v.get("order") and v["end"] == m["end"] for v in self.ledger.pending.values()):
+                order, status = None, "同一截止时间已有仓位"
         r.update(status=status, order=order)
         if self.ledger.record(r):
             row.update(status=status, order=order)
@@ -262,7 +317,9 @@ class Engine:
         if publish:
             self.due["发布"] = now + 5
             self.paused = bool(
-                self.db.execute("SELECT 1 FROM snapshots WHERE name IN ('paused','rapid_paused') AND payload='true'")
+                self.db.execute(
+                    "SELECT 1 FROM snapshots WHERE name IN ('paused','rapid_paused') AND payload='true'"
+                )
             )
         live = self.quotes(now)
         rows = []
@@ -274,7 +331,9 @@ class Engine:
                 continue
             if slug in self.ledger.pending:
                 previous = self.ledger.pending[slug]
-                row.update(p=previous["p"], order=previous["order"], model=previous["model"], status=previous["status"])
+                row.update(
+                    p=previous["p"], order=previous["order"], model=previous["model"], status=previous["status"]
+                )
             if usable(m, live, now):
                 books, source = live, "WebSocket"
             elif usable(m, self.rest, now):

@@ -28,7 +28,9 @@ def slots(now):
 def discover(raw, expected):
     """Validate exact time interval, side order and identity; never guess token IDs."""
     slug = raw.get("slug")
-    if slug not in expected or not all(raw.get(k) is True for k in ("active", "acceptingOrders", "enableOrderBook")):
+    if slug not in expected or not all(
+        raw.get(k) is True for k in ("active", "acceptingOrders", "enableOrderBook")
+    ):
         return
     if raw.get("archived") or raw.get("closed") or raw.get("tradingEligible") is False:
         return
@@ -128,7 +130,12 @@ def choose(m, books, now, p):
             edge = prob - leg["cost"] / qty
             if edge >= MIN_EDGE and (not best or edge > best["edge"]):
                 best = dict(
-                    side=leg["side"], qty=qty, cost=round(leg["cost"], 6), price=leg["price"], fee=leg["fee"], edge=edge
+                    side=leg["side"],
+                    qty=qty,
+                    cost=round(leg["cost"], 6),
+                    price=leg["price"],
+                    fee=leg["fee"],
+                    edge=edge,
                 )
                 break
     return best
@@ -148,12 +155,25 @@ class Journal:
             filled INTEGER NOT NULL, closed BIGINT, payload TEXT NOT NULL)""")
         store.execute("CREATE INDEX IF NOT EXISTS rapid_closed ON rapid_rounds(closed)")
         store.execute("CREATE INDEX IF NOT EXISTS rapid_filled ON rapid_rounds(filled,closed)")
+        cols = (
+            store.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name='rapid_rounds' AND table_schema=current_schema()",
+                many=True,
+            )
+            if store.dsn
+            else [(c[1],) for c in store.execute("PRAGMA table_info(rapid_rounds)", many=True)]
+        )
+        if not any(c[0] == "policy" for c in cols):
+            store.execute("ALTER TABLE rapid_rounds ADD COLUMN policy TEXT")
+        store.execute("CREATE INDEX IF NOT EXISTS rapid_policy ON rapid_rounds(policy, minutes, ends)")
         self.pending = {r["slug"]: r for r in self.rows("WHERE closed IS NULL")}
         self.closed_cache = None
         self.report = None
 
     def rows(self, where, args=()):
-        return [json.loads(r[0]) for r in self.db.execute("SELECT payload FROM rapid_rounds " + where, args, many=True)]
+        return [
+            json.loads(r[0]) for r in self.db.execute("SELECT payload FROM rapid_rounds " + where, args, many=True)
+        ]
 
     def samples(self, minutes):
         return self.rows("WHERE minutes=? AND closed IS NOT NULL ORDER BY closed DESC, slug LIMIT 3000", (minutes,))
@@ -162,11 +182,11 @@ class Journal:
         # Respect both pause controls at the database boundary, including during rechecks.
         payload = json.dumps(r, allow_nan=False)
         inserted = self.db.execute(
-            """INSERT INTO rapid_rounds(slug,ends,minutes,filled,payload)
-            SELECT ?,?,?,?,? WHERE NOT EXISTS (
+            """INSERT INTO rapid_rounds(slug,ends,minutes,filled,payload,policy)
+            SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
                 SELECT 1 FROM snapshots WHERE name IN ('paused','rapid_paused') AND payload='true')
             ON CONFLICT(slug) DO NOTHING RETURNING slug""",
-            (r["slug"], r["end"], r["minutes"], int(bool(r["order"])), payload),
+            (r["slug"], r["end"], r["minutes"], int(bool(r["order"])), payload, r.get("policy")),
         )
         if not inserted:
             return False
@@ -248,11 +268,16 @@ def review(trades, live, recent, now):
             g["peak"] = max(g["peak"], g["pnl"])
             g["draw"] = max(g["draw"], g["peak"] - g["pnl"])
     hours = [
-        groups.get(hour(now - i * 3600), dict(hour=hour(now - i * 3600), n=0, wins=0, pnl=0, draw=0, pred=0, hits=0))
+        groups.get(
+            hour(now - i * 3600), dict(hour=hour(now - i * 3600), n=0, wins=0, pnl=0, draw=0, pred=0, hits=0)
+        )
         for i in range(24)
     ]
     orders = [
-        {k: r.get(k) for k in ("slug", "coin", "minutes", "at", "end", "closed", "p", "label", "order", "pnl", "model")}
+        {
+            k: r.get(k)
+            for k in ("slug", "coin", "minutes", "at", "end", "closed", "p", "label", "order", "pnl", "model")
+        }
         for r in sorted(live + trades[-50:], key=lambda r: -r["at"])
     ]
     return dict(

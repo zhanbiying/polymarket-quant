@@ -5,7 +5,8 @@ import re
 import ssl
 import time
 from datetime import datetime, timezone
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from http.client import IncompleteRead, RemoteDisconnected
 from urllib.parse import urlencode
 from urllib.request import HTTPSHandler, Request, build_opener
 
@@ -34,12 +35,15 @@ def read(url, params=None, payload=None):
     )
     for attempt in range(2):
         try:
-            with build_opener(HTTPSHandler(context=CTX)).open(request, timeout=12) as resp:
+            with build_opener(HTTPSHandler(context=CTX)).open(request, timeout=6 if payload else 11) as resp:
                 return json.load(resp)
         except HTTPError as error:
             if error.code not in (429, 500, 502, 503, 504) or attempt:
                 raise
-            time.sleep(2)
+        except (TimeoutError, URLError, IncompleteRead, RemoteDisconnected, ConnectionError):
+            if attempt:
+                raise
+        time.sleep(0.4)
 
 
 def epoch(s):

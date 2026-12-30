@@ -81,6 +81,17 @@ class TestRapid(unittest.TestCase):
             self.db.put("rapid", {"at": int(time.time()) - 40})
             self.assertTrue(client.get(api).json()["stale"])
 
+    def test_forward_gate(self):
+        from quant.rapid_worker import forward_ok
+        import json
+
+        rows = [
+            (T + i * 86400, T + i * 86400 + 1, json.dumps(dict(label=1, shadow=row()["order"]))) for i in range(60)
+        ]
+        self.assertTrue(forward_ok(rows))
+        self.assertFalse(forward_ok(rows[:9] * 20))
+        self.assertFalse(forward_ok(rows + [(T + 10000000, None, None)]))
+
     def test_slots(self):
         self.assertEqual(len(rapid.slots(T)), 14)
         self.assertEqual(len(rapid.slots(T).keys() & rapid.slots(T + 300).keys()), 7)
@@ -140,7 +151,9 @@ class TestRapid(unittest.TestCase):
         self.assertIsNotNone(idea["leg"])
         budget = self.j.summary(T)
         self.assertIsNone(confirm(M, idea, book(T + 31), T + 33, budget)[0])
-        order, _ = confirm(M, idea, book(T + 33), T + 33, budget)
+        self.assertIsNone(confirm(M, idea, book(T + 33), T + 33, budget)[0])
+        self.assertIsNone(confirm(M, idea, book(T + 33), T + 33, budget, dict(idea, at=T + 33, p=0.50))[0])
+        order, _ = confirm(M, idea, book(T + 33), T + 33, budget, dict(idea, at=T + 33))
         self.assertTrue(5 <= order["cost"] <= 10)
         self.assertGreater(order["cost"], order["qty"] * order["price"] + order["fee"])
         self.assertIsNone(confirm(M, idea, book(T + 45), T + 45, budget)[0])
@@ -228,7 +241,13 @@ class TestRapid(unittest.TestCase):
     @unittest.skipUnless(find_spec("lightgbm") and find_spec("catboost"), "install rapid requirements")
     def test_both_trainers(self):
         data = [
-            dict(end=T + i * 300, closed=T + i * 300 + 5, at=T + i * 300 - 100, label=i % 2, x=[0.5, 0, 0, 0, 0, i % 2])
+            dict(
+                end=T + i * 300,
+                closed=T + i * 300 + 5,
+                at=T + i * 300 - 100,
+                label=i % 2,
+                x=[0.5, 0, 0, 0, 0, i % 2],
+            )
             for i in range(160)
         ]
         fitted, stats = rapid_models.train(data)

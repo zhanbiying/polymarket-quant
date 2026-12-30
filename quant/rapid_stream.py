@@ -26,13 +26,18 @@ class Books:
                 continue
             seq = item.get("seq")
             epoch = item.get("epoch")
+            if stamp < self.levels.get(t, {}).get("ts", 0):
+                continue
             if kind == "book":
                 self.levels[t] = dict(
                     ts=stamp,
                     minimum=self.tokens[t]["minimum"],
                     seq=seq,
                     epoch=epoch,
-                    **{s: {float(level["price"]): float(level["size"]) for level in item[s]} for s in ("asks", "bids")},
+                    **{
+                        s: {float(level["price"]): float(level["size"]) for level in item[s]}
+                        for s in ("asks", "bids")
+                    },
                 )
                 continue
             b = self.levels.get(t)
@@ -60,7 +65,9 @@ class Books:
             sides = {
                 s: sorted(book.items(), reverse=s == "bids")[:15] for s, book in b.items() if s in ("asks", "bids")
             }
-            if any(not (0 < p < 1 and 0 < q < 1e12 and math.isfinite(q)) for side in sides.values() for p, q in side):
+            if any(
+                not (0 < p < 1 and 0 < q < 1e12 and math.isfinite(q)) for side in sides.values() for p, q in side
+            ):
                 continue
             result[t] = dict(ts=b["ts"], minimum=b["minimum"], **sides)
         return result
@@ -116,7 +123,7 @@ class Stream:
                     last = ping = time.monotonic()
                     while not self.ends.is_set() and ids == self.current:
                         now = time.monotonic()
-                        if now - last > 24:
+                        if now - last > 14:
                             raise TimeoutError()
                         if now - ping >= 10:
                             sock.send("PING")
@@ -125,9 +132,9 @@ class Stream:
                             payload = sock.recv(timeout=1)
                         except TimeoutError:
                             continue
-                        last = time.monotonic()
                         if payload == "PONG":
                             continue
+                        last = time.monotonic()
                         events = json.loads(payload)
                         with self.guard:
                             if ids != self.current:
@@ -143,5 +150,7 @@ class Stream:
                     self.ready = False
                     self.books.levels.clear()
                     self.error = reason(exc)
-                self.ends.wait(delay)
-                delay = min(30, 2 * delay)
+                until = time.monotonic() + delay
+                while ids == self.current and time.monotonic() < until and not self.ends.wait(0.25):
+                    pass
+                delay = min(8, 2 * delay)

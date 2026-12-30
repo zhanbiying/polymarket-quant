@@ -125,7 +125,7 @@ def allowed(state, order, now):
             return False
     elif order["kind"] == MODEL:
         if (
-            not (order.get("proven") or (order.get("pilot") and order.get("observe")))
+            not (order.get("proven") and order.get("observe"))
             or order["edge"] < MIN_MODEL_EDGE
             or cost > budget(state)
             or len(order["legs"]) != 1
