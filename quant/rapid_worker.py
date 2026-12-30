@@ -6,7 +6,7 @@ import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import feed, rapid, rapid_models
+from . import feed, rapid, rapid_models, venues
 from .rapid_stream import Stream, reason
 from .store import Store
 
@@ -26,7 +26,7 @@ def directory(expected):
         try:
             market = rapid.discover(raw, expected)
             if market:
-                markets[market["slug"]] = market
+                markets[market["slug"]] = dict(market,oracle=raw.get("resolutionSource"))
         except (ValueError, KeyError, TypeError):
             continue
     return markets
@@ -344,6 +344,7 @@ class Engine:
                 continue
             up, down = [books[t] for t in m["tokens"]]
             row.update(source=source, up=up["asks"][0][0], down=down["asks"][0][0], stamp=min(up["ts"], down["ts"]))
+            venues.observe(m, books)
             self.observe(m, books, now, row)
         if publish:
             self.db.put(

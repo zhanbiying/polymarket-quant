@@ -139,7 +139,11 @@ def pair_tick(db, markets, books, ideas, now):
 
 class Pairs:
     def __init__(self):
+        from .making import Bands
+
+        self.maker = Bands()
         self.stream = Stream()
+        self.reduced_until = 0
         self.ideas = {}
         self.markets = []
         self.next = 0
@@ -152,11 +156,17 @@ class Pairs:
             self.next = now + 5
             catalog = db.get("training:pairs", {})
             self.markets = catalog.get("rows", []) if now - catalog.get("at", 0) < 600 else []
+            if now < self.reduced_until:
+                self.markets = self.markets[:5]
             self.stream.watch(self.markets)
         books, err = self.stream.read()
+        if err:
+            self.reduced_until = now + 180
+        edges = self.maker.update(db, self.markets, books, self.stream.drain(), now)
         rows = pair_tick(db, self.markets, books, self.ideas, now)
         self.checks += len(rows)
         if report:
+            self.maker.report(db, edges)
             publish(
                 db,
                 "pair",
@@ -171,14 +181,15 @@ class Pairs:
 
 def resolve_singles(db):
     errors = []
-    for strategy in ("weather", "copy"):
+    for strategy in ("weather", "copy", "maker", "exclusive"):
         for identity, m, cost in pending(db, strategy):
-            if m["end"] > time.time():
+            legs = m["legs"] if strategy == "exclusive" else [m]
+            if max(l["end"] for l in legs) > time.time():
                 continue
             try:
-                y = feed.payout(m)
-                if y is not None:
-                    settle(db, strategy, identity, time.time(), m["qty"] * y - cost)
+                values = [feed.payout(l) for l in legs]
+                if None not in values:
+                    settle(db, strategy, identity, time.time(), m["qty"] * sum(values) - cost)
             except Exception as exc:
                 errors.append(reason(exc))
     publish(db, "settlements", error=errors[0] if errors else None, missing=len(errors))
@@ -197,4 +208,8 @@ def start(db, stop):
     schedule(db, stop, "leaders", copier.rank, 1800)
     schedule(db, stop, "copy", copier.follow, 60)
     schedule(db, stop, "settlements", resolve_singles, 180)
+    from . import venues
+
+    schedule(db, stop, "spread", venues.Spreads(), 15)
+    schedule(db, stop, "venueClose", venues.close, 75)
     return pairs

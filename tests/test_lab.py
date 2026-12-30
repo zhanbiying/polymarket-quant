@@ -163,3 +163,90 @@ class LabTests(unittest.TestCase):
             self.assertTrue(copier.attempt(self.db, c))
             self.assertFalse(copier.attempt(self.db, c))
             self.assertGreater(lab.pending(self.db, "copy")[0][2], 2)
+
+    def test_maker_requires_a_real_sell_through(self):
+        from quant.making import Bands
+
+        b = Bands()
+        m = market()
+        q = quotes([m], NOW, (0.42, 0.59))
+        for book in q.values():
+            book["tick"] = 0.01
+        b.update(self.db, [m], q, [], NOW)
+        price = b.orders["10"]["price"]
+        self.assertEqual(len(b.orders), 2)
+        b.update(
+            self.db,
+            [m],
+            q,
+            [("10", NOW + 0.5, 0.1, 100), ("10", NOW + 1, price, 100), ("10", NOW + 1, price - 0.01, 49)],
+            NOW + 1,
+        )
+        self.assertFalse(lab.pending(self.db, "maker"))
+        b.update(self.db, [m], q, [("10", NOW + 2, price - 0.01, 50)] * 2, NOW + 2)
+        self.assertEqual(len(lab.pending(self.db, "maker")), 1)
+        self.assertNotIn("10", b.orders)
+        self.assertIn("11", b.orders)
+        b.update(self.db, [m], q, [], NOW + 5)
+        self.assertFalse(b.orders)
+
+    def test_prints_require_matching_asset_and_market(self):
+        from quant.rapid_stream import Books
+
+        b = Books([market()])
+        b.levels["10"] = {}
+        event = dict(
+            event_type="last_trade_price",
+            side="SELL",
+            market="1",
+            timestamp=NOW * 1000,
+            asset_id="10",
+            price=0.45,
+            size=125,
+        )
+        for evt in [event, dict(event, side="BUY"), dict(event, market="2"), dict(event, asset_id="20")]:
+            b.update(evt)
+        self.assertEqual(list(b.prints), [("10", NOW, 0.45, 125)])
+
+    def test_two_market_settlement_and_repeat(self):
+        from quant.making import Bands
+
+        b = Bands()
+        ms = [market(), market("2")]
+        for i in [0, 1, 2]:
+            b.update(self.db, ms, quotes(ms, NOW + i, (0.56, 0.45)), [], NOW + i)
+        self.assertEqual(len(lab.pending(self.db, "exclusive")), 1)
+        with (
+            patch("quant.feed.payout", side_effect=[0, None, 1, 0]),
+            patch("quant.lab.time.time", return_value=NOW + 90000),
+        ):
+            lab.resolve_singles(self.db)
+            self.assertEqual(lab.summary(self.db, "exclusive")["closed"], 0)
+            lab.resolve_singles(self.db)
+            self.assertEqual(lab.summary(self.db, "exclusive")["closed"], 1)
+
+    def test_spread_charges_fees_and_allows_double_loss(self):
+        from quant import venues
+
+        m = dict(market(), coin="BTC", start=NOW - 5, end=NOW + 895)
+        k = dict(
+            ticker="KXBTC15M-0123",
+            open_time=feed.iso(NOW - 5),
+            close_time=feed.iso(m["end"]),
+            status="active",
+            strike_type="greater_or_equal",
+            rules_primary="sixty seconds at least BRTI",
+        )
+        self.assertTrue(venues.matches(m, k))
+        self.assertFalse(venues.matches(m, dict(k, open_time=feed.iso(NOW))))
+        fp = dict(yes_dollars=[["0.60", "200"]])
+        q = venues.price(m, quotes([m]), fp, NOW, NOW - 1)
+        self.assertEqual(q["side"], "no")
+        self.assertGreater(q["cost"], 4)
+        self.assertIsNone(venues.price(m, quotes([m]), fp, NOW, NOW - 4))
+        q.update(ticker=k["ticker"], end=m["end"])
+        self.assertIsNone(venues.result(q, k))
+        with patch("quant.feed.payout", return_value=0):
+            self.assertEqual(
+                venues.result(q, dict(k, status="finalized", settlement_value_dollars="1")), -q["cost"]
+            )

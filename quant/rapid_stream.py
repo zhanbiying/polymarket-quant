@@ -1,5 +1,6 @@
 """Public CLOB feed. Only a fresh, verified pair of books is usable."""
 
+from collections import deque
 import json
 import math
 import threading
@@ -14,9 +15,18 @@ class Books:
     def __init__(self, markets):
         self.tokens = {token: m for m in markets for token in m["tokens"]}
         self.levels = {}
+        self.prints = deque(maxlen=256)
 
     def update(self, event):
         kind = event.get("event_type")
+        if kind == "last_trade_price":
+            t = event.get("asset_id")
+            if t in self.levels and self.tokens[t]["condition"] == event.get("market") and event.get("side")=="SELL":
+                self.prints.append((t,int(event["timestamp"])/1000,float(event["price"]),float(event["size"])))
+            return
+        if kind == "tick_size_change" and event.get("asset_id") in self.levels:
+            self.levels[event["asset_id"]]["tick"] = float(event["new_tick_size"])
+            return
         if kind not in ("book", "price_change"):
             return
         stamp = int(event["timestamp"]) / 1000
@@ -31,6 +41,7 @@ class Books:
             if kind == "book":
                 self.levels[t] = dict(
                     ts=stamp,
+                    tick=float(event.get("tick_size") or 0),
                     minimum=self.tokens[t].get("minimum",0),
                     seq=seq,
                     epoch=epoch,
@@ -69,7 +80,7 @@ class Books:
                 not (0 < p < 1 and 0 < q < 1e12 and math.isfinite(q)) for side in sides.values() for p, q in side
             ):
                 continue
-            result[t] = dict(ts=b["ts"], minimum=b["minimum"], **sides)
+            result[t] = dict(ts=b["ts"], tick=b.get("tick",0), minimum=b["minimum"], **sides)
         return result
 
 
@@ -106,6 +117,12 @@ class Stream:
         with self.guard:
             return self.books.snapshot() if self.ready else {}, self.error
 
+    def drain(self):
+        with self.guard:
+            ticks=list(self.books.prints) if self.ready else []
+            self.books.prints.clear()
+            return ticks
+
     def run(self):
         from websockets.sync.client import connect
 
@@ -133,6 +150,7 @@ class Stream:
                         except TimeoutError:
                             continue
                         if payload == "PONG":
+                            last = time.monotonic()
                             continue
                         last = time.monotonic()
                         events = json.loads(payload)
@@ -149,6 +167,7 @@ class Stream:
                 with self.guard:
                     self.ready = False
                     self.books.levels.clear()
+                    self.books.prints.clear()
                     self.error = reason(exc)
                 until = time.monotonic() + delay
                 while ids == self.current and time.monotonic() < until and not self.ends.wait(0.25):

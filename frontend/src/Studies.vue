@@ -178,6 +178,85 @@ const stamp = (n) =>
       分钟内至少两个合格钱包的同向买单，按跟单时的盘口和费用独立模拟。未通过筛选时保持空仓。
     </p>
   </section>
+  <section class="panel study" v-if="page === 1">
+    <div class="head">
+      <h2>自动做市与跨市场套利 · 独立模拟</h2>
+      <small>{{ stamp(labs.maker?.at) }}</small>
+    </div>
+    <div class="grid">
+      <table>
+        <thead>
+          <tr>
+            <th>策略</th>
+            <th>待结算</th>
+            <th>已结算</th>
+            <th>已结算净收益</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="[k, label] in [
+              ['maker', 'Bands 双向做市'],
+              ['exclusive', '互斥合约套利'],
+              ['spread', '跨平台价差'],
+            ]"
+            :key="k"
+          >
+            <td>{{ label }}</td>
+            <td>{{ labs[k]?.n != null ? labs[k].n - labs[k].closed : "—" }}</td>
+            <td>{{ labs[k]?.closed ?? "—" }}</td>
+            <td>{{ money(labs[k]?.pnl) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="sub">
+      有效挂单 {{ now - labs.maker?.at <= 12 ? labs.maker?.bids : 0 }} 个 ·
+      仅在卖单穿过模拟挂价后记成交，单边库存可能亏损。互斥合约本轮可比
+      {{ labs.exclusive?.comparisons ?? 0 }} 对，最佳扣费差额
+      {{ money(labs.exclusive?.best) }}。
+    </p>
+    <h3>Polymarket × Kalshi · 15 分钟</h3>
+    <p class="sub">
+      {{ stamp(labs.spread?.at) }} ·
+      两地结算价格源不同，可能同时亏损。仅在双方最终结算后计入收益。
+    </p>
+    <p
+      class="warning"
+      v-if="
+        labs.spread?.error || labs.venueClose?.error || labs.settlements?.error
+      "
+    >
+      {{
+        labs.spread?.error || labs.venueClose?.error || labs.settlements?.error
+      }}
+      · 等待重试
+    </p>
+    <div
+      v-if="labs.spread?.rows?.length && now - labs.spread.at < 40"
+      class="grid"
+    >
+      <table>
+        <thead>
+          <tr>
+            <th>币种 / 截止时间</th>
+            <th>Polymarket</th>
+            <th>Kalshi</th>
+            <th>扣费后每组价差</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in labs.spread.rows" :key="r.coin">
+            <td>{{ r.coin }} · {{ stamp(r.end) }}</td>
+            <td>{{ r.side === "no" ? "Up" : "Down" }} {{ money(r.poly) }}</td>
+            <td>{{ r.side }} {{ money(r.ask) }}</td>
+            <td>{{ money(r.gap) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-else class="sub">等待时间匹配且深度足够的双边报价。</p>
+  </section>
 </template>
 <style scoped>
 .study {

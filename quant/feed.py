@@ -32,6 +32,7 @@ def read(url, params=None, payload=None):
         json.dumps(payload).encode() if payload else None,
         {
             "Accept": "application/json",
+            "Accept-Encoding": "gzip",
             "Content-Type": "application/json",
             "User-Agent": "PolymarketQuant/0.1 paper-research",
         },
@@ -39,7 +40,16 @@ def read(url, params=None, payload=None):
     for attempt in range(2):
         try:
             with build_opener(HTTPSHandler(context=CTX)).open(request, timeout=6 if payload else 11) as resp:
-                return json.load(resp)
+                # Socket timeouts reset after each packet. Bound slow but continuous transfers too.
+                deadline = time.monotonic()+45
+                chunks = bytearray()
+                while chunk := resp.read1(65536):
+                    if time.monotonic()>deadline or len(chunks)>16*1024*1024:
+                        raise TimeoutError("response budget exceeded")
+                    chunks.extend(chunk)
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    return json.loads(gzip.decompress(chunks))
+                return json.loads(chunks)
         except HTTPError as error:
             if error.code not in (429, 500, 502, 503, 504) or attempt:
                 raise
