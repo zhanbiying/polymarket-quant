@@ -31,7 +31,7 @@ class Books:
             if kind == "book":
                 self.levels[t] = dict(
                     ts=stamp,
-                    minimum=self.tokens[t]["minimum"],
+                    minimum=self.tokens[t].get("minimum",0),
                     seq=seq,
                     epoch=epoch,
                     **{

@@ -1,0 +1,176 @@
+"""Isolated strategy experiments. Never debit the legacy ledgers."""
+
+import json
+import logging
+import threading
+import time
+from . import feed, signals
+from .rapid_stream import Stream, reason
+
+log = logging.getLogger(__name__)
+
+
+def setup(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS lab_trades(
+      strategy TEXT NOT NULL, identity TEXT NOT NULL, opened BIGINT NOT NULL,
+      cost DOUBLE PRECISION NOT NULL, closed BIGINT, pnl DOUBLE PRECISION, details TEXT NOT NULL,
+      PRIMARY KEY(strategy,identity))""")
+    db.execute("CREATE INDEX IF NOT EXISTS lab_closed ON lab_trades(strategy,closed)")
+
+
+def record(db, strategy, identity, now, cost, details, pnl=None):
+    # A single worker owns each strategy. Refuse duplicates across retries/restarts.
+    if not 0 < cost <= 10 or (pnl is not None and not -cost <= pnl <= 1e4):
+        return False
+    result = db.execute(
+        """INSERT INTO lab_trades(strategy,identity,opened,cost,closed,pnl,details)
+        SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM snapshots WHERE name='paused' AND payload='true')
+        AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
+        AND (SELECT count(*) FROM lab_trades WHERE strategy=? AND closed IS NULL)<10
+        ON CONFLICT(strategy,identity) DO NOTHING RETURNING identity""",
+        (
+            strategy,
+            identity,
+            int(now),
+            cost,
+            int(now) if pnl is not None else None,
+            pnl,
+            json.dumps(details, allow_nan=False),
+            "retired:" + strategy,
+            strategy,
+        ),
+    )
+    return bool(result)
+
+
+def pending(db, strategy):
+    return [
+        (i, json.loads(d), cost)
+        for i, d, cost in db.execute(
+            "SELECT identity,details,cost FROM lab_trades WHERE strategy=? AND closed IS NULL ORDER BY opened",
+            (strategy,),
+            many=True,
+        )
+    ]
+
+
+def settle(db, strategy, identity, now, pnl):
+    return bool(
+        db.execute(
+            "UPDATE lab_trades SET closed=?,pnl=? WHERE strategy=? AND identity=? AND closed IS NULL RETURNING identity",
+            (int(now), round(pnl, 6), strategy, identity),
+        )
+    )
+
+
+def summary(db, strategy):
+    n, closed, pnl = db.execute(
+        "SELECT count(*),count(closed),coalesce(sum(pnl),0) FROM lab_trades WHERE strategy=?", (strategy,)
+    )
+    return dict(n=n, closed=closed, pnl=round(pnl, 5))
+
+
+def publish(db, k, **fields):
+    db.put("lab:" + k, dict(at=int(time.time()), **fields))
+
+
+def schedule(db, stop, name, job, every):
+    def run():
+        while not stop.is_set():
+            try:
+                job(db)
+                delay = every
+            except Exception as exc:
+                log.warning("%s: %s", name, reason(exc))
+                try:
+                    state = db.get("lab:" + name, {})
+                    db.put("lab:" + name, dict(state, error=reason(exc), failed=int(time.time())))
+                except Exception:
+                    log.exception("Unable to write error")
+                delay = min(every, 75)
+            stop.wait(delay)
+
+    threading.Thread(target=run, name=name, daemon=True).start()
+
+
+def pair_tick(db, markets, books, ideas, now):
+    current = {}
+    quotes = []
+    for m in markets:
+        if m["end"] <= now + 8 or not all(t in books for t in m["tokens"]):
+            continue
+        if any(
+            not books[t]["bids"]
+            or not books[t]["asks"]
+            or not 0 < books[t]["bids"][0][0] < books[t]["asks"][0][0] < 1
+            or not -1 <= now - books[t]["ts"] <= 3
+            for t in m["tokens"]
+        ):
+            continue
+        if abs(books[m["tokens"][0]]["ts"] - books[m["tokens"][1]]["ts"]) > 1:
+            continue
+        a, b = (signals.quote(m, s, books, now) for s in [0, 1])
+        q = signals.best_pair(m, books, now, a, b)
+        if not q:
+            continue
+        quotes.append(
+            dict(
+                title=m["title"],
+                cost=q["cost"] / q["qty"],
+                edge=q["edge"],
+                qty=q["qty"],
+                lag=round(max(0, now - min(l["ts"] for l in q["legs"])), 2),
+            )
+        )
+        if not q["eligible"]:
+            continue
+        key = m["condition"]
+        old = ideas.get(key)
+        current[key] = (now, q)
+        if old and now - old[0] < 0.8:
+            current[key] = old
+        elif old and now - old[0] <= 3 and signals.confirmed(old[1], q):
+            record(db, "pair", key, now, q["cost"], q, round(q["qty"] - q["cost"], 6))
+            current.pop(key, None)
+    ideas.clear()
+    ideas.update(current)
+    return sorted(quotes, key=lambda z: -z["edge"])
+
+
+class Pairs:
+    def __init__(self):
+        self.stream = Stream()
+        self.ideas = {}
+        self.markets = []
+        self.next = 0
+        self.checks = 0
+
+    def __call__(self, db):
+        now = time.time()
+        report = now >= self.next
+        if report:
+            self.next = now + 5
+            catalog = db.get("training:pairs", {})
+            self.markets = catalog.get("rows", []) if now - catalog.get("at", 0) < 600 else []
+            self.stream.watch(self.markets)
+        books, err = self.stream.read()
+        rows = pair_tick(db, self.markets, books, self.ideas, now)
+        self.checks += len(rows)
+        if report:
+            publish(
+                db,
+                "pair",
+                total=len(self.markets),
+                fresh=len(rows),
+                rows=rows[:6],
+                checks=self.checks,
+                error=err,
+                **summary(db, "pair"),
+            )
+
+
+def start(db, stop):
+    setup(db)
+    pairs = Pairs()
+    schedule(db, stop, "pair", pairs, 0.5)
+    return pairs

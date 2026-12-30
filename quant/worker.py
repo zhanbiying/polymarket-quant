@@ -182,6 +182,9 @@ class Worker:
     def hot(self):
         now = int(time.time())
         rows = feed.page(start=now, limit=50)[0]
+        # Bound live subscriptions; the existing paginated scanner still covers other markets.
+        hot = [m for m in rows if m["rate"] is not None and m["condition"] and m["sides"]==["Yes","No"]]
+        self.store.put("training:pairs",dict(at=now,rows=hot[:18]))
         self.process(rows, "热门")
 
     def subject(self, group):

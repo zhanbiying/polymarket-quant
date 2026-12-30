@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from "vue";
+import Studies from "./Studies.vue";
 import Rapid from "./Rapid.vue";
 import Icon from "./Icon.vue";
 const pages = ["运行总览", "套利扫描", "概率模型", "钱包追踪", "模拟账本", "极速模拟"];
@@ -199,6 +200,7 @@ onUnmounted(() => {
           faults.map(([k, v]) => k + " " + v.error).join(" · ")
         }}
       </div>
+      <Studies :labs="data.labs || {}" :now="data.now" :page="page" />
       <template v-if="page === 0">
         <a class="rapid-entry panel" href="#rapid" @click.prevent="go(5)"><Icon name="极速模拟" />极速模拟<span>7 个币种 · 5 / 15 分钟 · 独立模拟账户</span><Icon name="arrow" /></a>
         <section class="hero">

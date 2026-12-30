@@ -396,7 +396,13 @@ def main():
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    Engine(RapidStore(), Stream()).run(stop)
+    from . import lab
+    db=RapidStore()
+    pairs=lab.start(db,stop)
+    try:
+        Engine(db, Stream()).run(stop)
+    finally:
+        pairs.stream.ends.set()
 
 
 if __name__ == "__main__":

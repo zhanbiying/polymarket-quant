@@ -1,5 +1,8 @@
 """Public Polymarket data only. No trading routes, wallet or signing code."""
 
+import gzip
+import threading
+from http.client import HTTPSConnection, HTTPException
 import json
 import re
 import ssl
@@ -92,6 +95,7 @@ def market(m, group=""):
         id=str(m["id"]),
         title=m["question"],
         tokens=tokens,
+        minimum=float(m.get("orderMinSize") or 0),
         sides=sides,
         condition=m["conditionId"],
         event=str(event.get("id") or m["id"]),
@@ -272,11 +276,37 @@ def single_book(token):
         return None
 
 
+_pool = threading.local()
+
+
+def book_request(tokens):
+    """Reuse a TLS connection per polling thread and request compressed public CLOB books only."""
+    payload=json.dumps([{"token_id":t} for t in tokens])
+    for attempt in range(2):
+        if getattr(_pool,"conn",None) is None:
+            _pool.conn=HTTPSConnection("clob.polymarket.com",timeout=10,context=CTX)
+        try:
+            _pool.conn.request("POST","/books",body=payload,headers={
+                "Content-Type":"application/json","Accept-Encoding":"gzip","User-Agent":"PolymarketQuant/0.1 paper-research"})
+            r=_pool.conn.getresponse()
+            data=r.read()
+            if r.status!=200:
+                raise HTTPError(BOOKS,r.status,r.reason,r.headers,None)
+            return json.loads(gzip.decompress(data) if r.getheader("Content-Encoding")=="gzip" else data)
+        except HTTPError:
+            raise
+        except (HTTPException,OSError,ValueError):
+            _pool.conn.close()
+            _pool.conn=None
+            if attempt:
+                raise
+
+
 def batch(tokens):
     from concurrent.futures import ThreadPoolExecutor
 
     try:
-        return read(BOOKS, payload=[{"token_id": t} for t in tokens])
+        return book_request(tokens)
     except HTTPError as error:
         if error.code not in (400, 404, 405, 502, 503, 504):
             raise

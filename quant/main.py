@@ -42,6 +42,7 @@ def application(store=None, run=True):
             latest=db.get("latest"),
             cycle={k: v for k, v in db.get("cycle", {}).items() if k != "cursor"},
             stats=db.get("stats", {}),
+            labs={k[4:]:v for k,v in db.items() if k.startswith("lab:")},
             history=db.get("history", []),
             health={k: db.get("health:" + k) for k in keys},
             market=[r for r in db.get("opportunities", []) if now - r["at"] < 300],
