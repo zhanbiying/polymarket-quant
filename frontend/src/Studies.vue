@@ -117,6 +117,67 @@ const stamp = (n) =>
       和 Aviation Weather Center。模型概率未经充分校准。</small
     >
   </section>
+  <section class="panel study" v-if="page === 3">
+    <div class="head">
+      <h2>高手钱包榜 · 模拟跟单</h2>
+      <small>{{ stamp(labs.leaders?.at) }}</small>
+    </div>
+    <p class="sub">
+      公开月榜前 10 名，每人最多核对最近 500
+      条已平仓记录。按事件合并，按剔除最大单次盈利后的净额排序，合格者优先。历史表现不能保证跟单收益。
+    </p>
+    <p
+      v-if="
+        labs.leaders?.error ||
+        labs.copy?.error ||
+        !labs.copy?.fresh ||
+        now - labs.leaders?.at >= 2700 ||
+        now - labs.copy?.at > 180
+      "
+      class="warning"
+    >
+      等待最新钱包记录 {{ labs.leaders?.error || labs.copy?.error || "" }} ·
+      不追补过期信号
+    </p>
+    <template v-if="labs.leaders?.rows">
+      <p class="sub">
+        入选 {{ labs.leaders.qualified }} / {{ labs.leaders.rows.length }} ·
+        本轮共识 {{ labs.copy?.signals ?? "—" }} · 累计跟单
+        {{ labs.copy?.n ?? "—" }} 笔 · 已结算 {{ labs.copy?.closed ?? "—" }} 笔
+        · 净收益 {{ money(labs.copy?.pnl) }}
+      </p>
+      <div class="grid">
+        <table>
+          <thead>
+            <tr>
+              <th>钱包</th>
+              <th>事件 / 天数</th>
+              <th>盈利占比</th>
+              <th>总盈利 / 总亏损</th>
+              <th>已实现</th>
+              <th>剔除最大盈利</th>
+              <th>筛选</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in labs.leaders.rows" :key="r.address">
+              <td :title="r.address">{{ i + 1 }}. {{ r.name }}</td>
+              <td>{{ r.events }} / {{ r.days }}</td>
+              <td>{{ pct(r.hit) }}</td>
+              <td>{{ r.pf?.toFixed(2) ?? "—" }}</td>
+              <td>{{ money(r.net) }}</td>
+              <td>{{ money(r.robust) }}</td>
+              <td>{{ r.why }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div></template
+    >
+    <p class="sub">
+      只观察入榜后发生、最近 3
+      分钟内至少两个合格钱包的同向买单，按跟单时的盘口和费用独立模拟。未通过筛选时保持空仓。
+    </p>
+  </section>
 </template>
 <style scoped>
 .study {

@@ -169,6 +169,21 @@ class Pairs:
             )
 
 
+def resolve_singles(db):
+    errors = []
+    for strategy in ("weather", "copy"):
+        for identity, m, cost in pending(db, strategy):
+            if m["end"] > time.time():
+                continue
+            try:
+                y = feed.payout(m)
+                if y is not None:
+                    settle(db, strategy, identity, time.time(), m["qty"] * y - cost)
+            except Exception as exc:
+                errors.append(reason(exc))
+    publish(db, "settlements", error=errors[0] if errors else None, missing=len(errors))
+
+
 def start(db, stop):
     setup(db)
     pairs = Pairs()
@@ -177,4 +192,9 @@ def start(db, stop):
 
     schedule(db, stop, "weather", weather.live, 900)
     schedule(db, stop, "history", weather.replay, 1800)
+    from . import copier
+
+    schedule(db, stop, "leaders", copier.rank, 1800)
+    schedule(db, stop, "copy", copier.follow, 60)
+    schedule(db, stop, "settlements", resolve_singles, 180)
     return pairs

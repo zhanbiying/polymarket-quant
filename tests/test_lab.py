@@ -92,3 +92,74 @@ class LabTests(unittest.TestCase):
         ):
             self.assertEqual(weather.forecast(m)["run"], "earlier")
             self.assertEqual([call.args[-1] for call in run.call_args_list], [2, 3])
+
+    def test_leader_requires_many_distinct_events(self):
+        from quant import copier
+
+        w = dict(address="a", name="winner", days=30, positive=20, pnl=100)
+        rows = [
+            dict(
+                status="CLOSED",
+                proxy_wallet="a",
+                token_id=str(i),
+                condition_id=str(i),
+                event_id=str(i),
+                last_event_at=NOW - (i % 12) * 86400,
+                realized_pnl=2 if i % 2 else -1,
+            )
+            for i in range(210)
+        ]
+        self.assertTrue(copier.score(w, rows + rows, NOW)["eligible"])
+        self.assertFalse(copier.score(w, [dict(r, event_id="1") for r in rows], NOW)["eligible"])
+        self.assertFalse(
+            copier.score(w, [dict(r, realized_pnl=1000 if i == 0 else -1) for i, r in enumerate(rows)], NOW)[
+                "eligible"
+            ]
+        )
+
+    def test_copy_no_lookahead_or_hedges(self):
+        from quant import copier
+
+        a = dict(
+            timestamp=NOW - 20,
+            side="BUY",
+            price=0.3,
+            condition_id="c",
+            token_id="10",
+            proxy_wallet="a",
+            event_slug="e",
+        )
+        b = dict(a, proxy_wallet="b")
+        for cases in (
+            {"a": [a, a]},
+            {"a": [a], "b": [dict(b, timestamp=NOW - 60)]},
+            {"a": [a], "b": [b, dict(b, side="SELL")]},
+            {"a": [a], "b": [dict(b, token_id="11")]},
+        ):
+            self.assertFalse(list(copier.consensus(cases, NOW - 60, NOW)))
+        self.assertEqual(list(copier.consensus({"a": [a], "b": [b]}, NOW - 60, NOW))[0]["n"], 2)
+
+    def test_single_settlements_independent(self):
+        lab.record(self.db, "copy", "x", NOW, 3, dict(end=NOW, qty=5))
+        lab.record(self.db, "copy", "y", NOW, 3, dict(end=NOW, qty=5))
+        with patch("quant.feed.payout", side_effect=[TimeoutError(), 1]):
+            with patch("quant.lab.time.time", return_value=NOW + 10):
+                lab.resolve_singles(self.db)
+        self.assertEqual(lab.summary(self.db, "copy")["pnl"], 2)
+        self.assertEqual(len(lab.pending(self.db, "copy")), 1)
+
+    def test_copy_execution_uses_follower_ask(self):
+        from quant import copier
+
+        src = dict(conditionId="1", active=True, acceptingOrders=True, enableOrderBook=True)
+        c = dict(cid="1", token="10", event="event", first=NOW - 10, price=0.40)
+        with (
+            patch("quant.feed.read", return_value=[src]),
+            patch("quant.feed.market", return_value=market()),
+            patch("quant.feed.books", return_value=quotes([market()])),
+            patch("quant.copier.time.time", return_value=NOW),
+        ):
+            self.assertFalse(copier.attempt(self.db, dict(c, price=0.35)))
+            self.assertTrue(copier.attempt(self.db, c))
+            self.assertFalse(copier.attempt(self.db, c))
+            self.assertGreater(lab.pending(self.db, "copy")[0][2], 2)

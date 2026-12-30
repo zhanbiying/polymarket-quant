@@ -197,12 +197,6 @@ def replay(db):
 
 
 def live(db):
-    for identity, m, cost in lab.pending(db, "weather"):
-        if m["end"] > time.time():
-            continue
-        y = feed.payout(m)
-        if y is not None:
-            lab.settle(db, "weather", identity, time.time(), m["qty"] * y - cost)
     markets, _ = contracts(False)
     cache = db.get("training:wx-fc", {})
     cache = {k: v for k, v in cache.items() if v["end"] > time.time()}
