@@ -173,4 +173,8 @@ def start(db, stop):
     setup(db)
     pairs = Pairs()
     schedule(db, stop, "pair", pairs, 0.5)
+    from . import weather
+
+    schedule(db, stop, "weather", weather.live, 900)
+    schedule(db, stop, "history", weather.replay, 1800)
     return pairs
