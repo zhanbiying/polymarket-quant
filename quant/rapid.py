@@ -185,8 +185,10 @@ class Journal:
             """INSERT INTO rapid_rounds(slug,ends,minutes,filled,payload,policy)
             SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
                 SELECT 1 FROM snapshots WHERE name IN ('paused','rapid_paused') AND payload='true')
+            AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
             ON CONFLICT(slug) DO NOTHING RETURNING slug""",
-            (r["slug"], r["end"], r["minutes"], int(bool(r["order"])), payload, r.get("policy")),
+            (r["slug"], r["end"], r["minutes"], int(bool(r["order"])), payload, r.get("policy"),
+             "retired:fast" + str(r["minutes"]) if r["order"] else "paused"),
         )
         if not inserted:
             return False

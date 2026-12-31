@@ -250,3 +250,64 @@ class LabTests(unittest.TestCase):
             self.assertEqual(
                 venues.result(q, dict(k, status="finalized", settlement_value_dollars="1")), -q["cost"]
             )
+
+    def test_daily_competition_and_exit(self):
+        from quant import competition as review, rapid
+
+        rapid.Journal(self.db)
+        for i in range(35):
+            stamp = NOW - (1 + i % 7) * 86400
+            for key, value in (("weather", 0.5), ("copy", -0.5)):
+                lab.record(self.db, key, str(i), stamp, 2, {}, value)
+        lab.record(self.db, "copy", "pending", NOW, 5, {})
+        lab.record(self.db, "pair", "today", NOW, 2, {}, 0.25)
+        review.report(self.db, NOW)
+        review.report(self.db, NOW)
+        b = self.db.get("lab:competition")
+        self.assertEqual(b["rows"][0]["key"], "weather")
+        self.assertAlmostEqual(b["rows"][0]["score"], 0.25)
+        self.assertEqual((b["active"], b["retired"]), (1, 1))
+        c = next(r for r in b["rows"] if r["key"] == "copy")
+        self.assertEqual((c["pending"], c["n"], c["net"]), (1, 35, -17.5))
+        self.assertEqual(b["history"][0]["rows"][0]["net"], 0.25)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM strategy_reports")[0], 30)
+        self.assertFalse(lab.record(self.db, "copy", "new", NOW, 1, {}))
+        self.assertTrue(lab.settle(self.db, "copy", "pending", NOW + 1, 1))
+        review.report(self.db, NOW + 35 * 86400)
+        self.assertTrue(self.db.get("retired:copy"))
+        self.assertEqual(self.db.get("lab:competition")["retired"], 1)
+
+    def test_drawdown_small_samples_and_midnight(self):
+        from quant import competition as review
+
+        start = review.midnight(review.bucket(NOW))
+        self.assertNotEqual(review.bucket(start - 1), review.bucket(start))
+        self.assertEqual(review.decision(review.stats([(NOW, 10, -10)] * 20))[0], "观察")
+        rows = [(NOW + i * 86400, 10, 1 if i < 25 else -7) for i in range(30)]
+        self.assertEqual(review.stats(rows)["draw"], 35)
+        self.assertEqual(review.decision(review.stats(rows))[0], "淘汰")
+
+    def test_frozen_fast_and_normal_only_observe(self):
+        from quant import rapid, competition
+        from quant.worker import Worker
+
+        j = rapid.Journal(self.db)
+        self.db.put("retired:fast5", True)
+        row = dict(slug="s", end=NOW + 10, minutes=5, order=dict(cost=3))
+        self.assertFalse(j.record(row))
+        self.assertTrue(j.record(dict(row, order=None)))
+        self.assertTrue(j.record(dict(row, slug="long", minutes=15)))
+        self.db.put("retired:v3_pair", True)
+        w = Worker(self.db)
+        m = market()
+        with (
+            patch("quant.worker.time.time", return_value=NOW + 2),
+            patch.object(w.stop, "wait"),
+            patch("quant.feed.books", side_effect=[quotes([m]), quotes([m], NOW + 1)]),
+        ):
+            w.process([m], "轮询")
+        self.assertFalse(self.db.get("ledger")["orders"])
+        competition.report(self.db, NOW)
+        records = {r["key"]: r for r in self.db.get("lab:competition")["rows"]}
+        self.assertEqual(records["fast15"]["pending"], 1)
+        self.assertEqual(records["fast5"]["pending"], 0)

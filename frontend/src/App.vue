@@ -200,7 +200,7 @@ onUnmounted(() => {
           faults.map(([k, v]) => k + " " + v.error).join(" · ")
         }}
       </div>
-      <Studies :labs="data.labs || {}" :now="data.now" :page="page" />
+      <Studies v-if="page !== 0" :labs="data.labs || {}" :now="data.now" :page="page" />
       <template v-if="page === 0">
         <a class="rapid-entry panel" href="#rapid" @click.prevent="go(5)"><Icon name="极速模拟" />极速模拟<span>7 个币种 · 5 / 15 分钟 · 独立模拟账户</span><Icon name="arrow" /></a>
         <section class="hero">
@@ -308,6 +308,7 @@ onUnmounted(() => {
             <p>未计未平仓浮动损益</p>
           </article>
         </div>
+        <Studies :labs="data.labs || {}" :now="data.now" :page="page" />
       </template>
       <div :class="{ columns: page === 0 }" v-if="page <= 1">
         <section class="panel">

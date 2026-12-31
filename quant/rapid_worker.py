@@ -299,7 +299,9 @@ class Engine:
         if order:
             if fit and now - self.trained.get(horizon, 0) < 1200:
                 r.update(policy=stats["using"], shadow=order)
-            if not (fit and stats.get("verified") and r.get("policy")):
+            if self.db.get("retired:fast" + str(horizon), False):
+                order, status = None, "策略已淘汰 · 仅观察"
+            elif not (fit and stats.get("verified") and r.get("policy")):
                 order, status = None, "尚未验证 · 仅观察"
             elif any(v.get("order") and v["end"] == m["end"] for v in self.ledger.pending.values()):
                 order, status = None, "同一截止时间已有仓位"
@@ -399,9 +401,10 @@ def main():
         signal.signal(sig, lambda *_: stop.set())
     from . import lab
     db=RapidStore()
+    engine = Engine(db, Stream())
     pairs=lab.start(db,stop)
     try:
-        Engine(db, Stream()).run(stop)
+        engine.run(stop)
     finally:
         pairs.stream.ends.set()
 

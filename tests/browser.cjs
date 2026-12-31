@@ -56,12 +56,20 @@ async function main() {
           ),
           name + " overflow",
         );
+        if (name === "模拟账本") {
+          await p.locator(".study").getByText("策略竞争与每日复盘", {exact:true}).waitFor({ timeout: 3000 });
+          const chooser = p.locator(".study select");
+          if(await chooser.count()) {
+            await chooser.selectOption({index:1});
+            assert.ok(await chooser.inputValue());
+          }
+        }
         if (name === "套利扫描")
           await p.locator(".tabs").getByText("互斥事件").click();
         if (name === "概率模型")
           await p.locator(".tabs").getByText("经济").click();
-        if (name === "钱包追踪" && (await p.locator("tbody tr").count()) > 1) {
-          const r = p.locator("tbody tr").nth(1);
+        if (name === "钱包追踪" && (await p.locator("section:not(.study) tbody tr").count()) > 1) {
+          const r = p.locator("section:not(.study) tbody tr").nth(1);
           await r.click();
           assert.match(await r.getAttribute("class"), /picked/);
         }

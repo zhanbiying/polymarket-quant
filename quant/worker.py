@@ -119,6 +119,9 @@ class Worker:
                             changed = True
                             if not ledger.allowed(state, packet, checked):
                                 continue
+                        strategy = "v3_pair" if packet["kind"] == signals.PAIR else "v3_model"
+                        if self.store.get("retired:" + strategy, False):
+                            continue
                         if signals.confirmed(packet, refreshed) and ledger.enter(
                             state, refreshed, checked
                         ):
@@ -172,6 +175,8 @@ class Worker:
                     f["status"] = "二次核价未通过"
                 elif event in trials:
                     f["status"] = "已记录观察，不重复开仓"
+                elif self.store.get("retired:v3_model", False):
+                    f["status"] = "策略已淘汰 · 仅观察"
                 elif paused:
                     f["status"] = "模拟已暂停"
                 elif limits["block"]:

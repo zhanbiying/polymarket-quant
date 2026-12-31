@@ -212,4 +212,7 @@ def start(db, stop):
 
     schedule(db, stop, "spread", venues.Spreads(), 15)
     schedule(db, stop, "venueClose", venues.close, 75)
+    from . import competition
+
+    schedule(db, stop, "competition", competition.report, 120)
     return pairs

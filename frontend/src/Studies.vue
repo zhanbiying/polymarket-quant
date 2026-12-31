@@ -1,5 +1,13 @@
 <script setup>
-defineProps({ labs: Object, page: Number, now: Number });
+import { computed, ref } from "vue";
+const props = defineProps({ labs: Object, page: Number, now: Number });
+const selected = ref("");
+const review = computed(() => props.labs?.competition);
+const day = computed(
+  () =>
+    review.value?.history?.find((r) => r.day === selected.value) ||
+    review.value?.history?.[0],
+);
 const money = (n) =>
   n == null ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toFixed(2);
 const pct = (n) => (n == null ? "—" : (100 * n).toFixed(2) + "%");
@@ -256,6 +264,110 @@ const stamp = (n) =>
       </table>
     </div>
     <p v-else class="sub">等待时间匹配且深度足够的双边报价。</p>
+  </section>
+  <section class="panel study" v-if="page === 0 || page === 4">
+    <div class="head">
+      <h2>策略竞争与每日复盘</h2>
+      <small>北京时间 {{ stamp(review?.at) }}</small>
+    </div>
+    <p
+      v-if="!review?.rows || review?.error || now - review.at > 360"
+      class="warning"
+    >
+      复盘待更新 {{ review?.error || "" }} · 请核对上次更新时间
+    </p>
+    <template v-if="review?.rows">
+      <p class="sub">
+        近 30 个完整自然日 · {{ review.active }} 项参评 ·
+        {{ review.retired }} 项已淘汰 ·
+        今日单列。各账本独立核算，未结算盈亏不计入排名。
+      </p>
+      <div class="grid">
+        <table>
+          <thead>
+            <tr>
+              <th>策略</th>
+              <th>状态</th>
+              <th>结算 / 天数</th>
+              <th>胜率</th>
+              <th>净收益</th>
+              <th>收益 / 成本</th>
+              <th>最大回撤</th>
+              <th>评分</th>
+              <th>近 7 日</th>
+              <th>今日</th>
+              <th>待结算</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in review.rows" :key="r.key">
+              <td>{{ r.status === "参评" ? i + 1 + ". " : "" }}{{ r.name }}</td>
+              <td>{{ r.status }}</td>
+              <td>{{ r.n }} / {{ r.days }}</td>
+              <td>{{ pct(r.hit) }}</td>
+              <td>{{ money(r.net) }}</td>
+              <td>{{ pct(r.roi) }}</td>
+              <td>{{ money(r.draw) }}</td>
+              <td>{{ pct(r.score) }}</td>
+              <td>{{ money(r.week) }}</td>
+              <td>{{ money(r.today) }}</td>
+              <td>{{ r.pending }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="sub">
+        至少 30 笔结算、覆盖 7
+        个结算日且净盈利才参评。评分为净收益扣除最大回撤后除以成交成本。达到样本门槛后，回撤达
+        30 美元或日均盈亏加两倍标准误仍为负，停止新增模拟，旧仓继续结算。
+      </p>
+      <p
+        class="warning"
+        v-for="r in review.rows.filter((v) => v.retiredAt)"
+        :key="r.key"
+      >
+        {{ r.name }} · {{ stamp(r.retiredAt) }} 已淘汰 · {{ r.why }}
+      </p>
+      <div class="head">
+        <h3>按结算日复盘</h3>
+        <select
+          aria-label="复盘日期"
+          :value="day?.day"
+          @change="selected = $event.target.value"
+        >
+          <option v-for="h in review.history" :key="h.day" :value="h.day">
+            {{ h.day }}{{ h.day === review.day ? " · 今日" : "" }}
+          </option>
+        </select>
+      </div>
+      <div class="grid" v-if="day?.rows?.length">
+        <table>
+          <thead>
+            <tr>
+              <th>策略</th>
+              <th>盈利 / 结算</th>
+              <th>胜率</th>
+              <th>成本</th>
+              <th>净收益</th>
+              <th>收益 / 成本</th>
+              <th>当日回撤</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in day.rows" :key="r.key">
+              <td>{{ r.name }}</td>
+              <td>{{ r.wins }} / {{ r.n }}</td>
+              <td>{{ pct(r.hit) }}</td>
+              <td>{{ money(r.cost) }}</td>
+              <td>{{ money(r.net) }}</td>
+              <td>{{ pct(r.roi) }}</td>
+              <td>{{ money(r.draw) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="sub">当天没有可核对的结算记录。</p>
+    </template>
   </section>
 </template>
 <style scoped>
