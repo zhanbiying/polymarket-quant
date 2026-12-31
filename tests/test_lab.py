@@ -311,3 +311,45 @@ class LabTests(unittest.TestCase):
         records = {r["key"]: r for r in self.db.get("lab:competition")["rows"]}
         self.assertEqual(records["fast15"]["pending"], 1)
         self.assertEqual(records["fast5"]["pending"], 0)
+
+    def test_round_capital_and_rolling_scores_are_separate(self):
+        from quant import rapid, competition, ledger
+
+        j = rapid.Journal(self.db)
+        self.assertEqual(j.summary(NOW)["cash"], 10000)
+        self.assertEqual(ledger.empty()["cash"], 10000)
+        self.db.put("validation", dict(started=NOW))
+        competition.report(self.db, NOW)
+        report = self.db.get("lab:competition")
+        self.assertEqual(len(report["history"]), 1)
+        self.assertEqual(len(report["rows"]), 10)
+        self.assertTrue(all(r["cash"] == r["equity"] == r["initial"] == 10000 for r in report["rows"]))
+        self.assertTrue(lab.record(self.db, "maker", "x", NOW, 5, {}, -4))
+        self.assertTrue(lab.record(self.db, "maker", "y", NOW + 1, 3, {}))
+        self.assertEqual(lab.summary(self.db, "maker")["cash"], 9993)
+        self.assertEqual(lab.summary(self.db, "weather")["cash"], 10000)
+        competition.report(self.db, NOW + 35 * 86400)
+        rows = {r["key"]: r for r in self.db.get("lab:competition")["rows"]}
+        self.assertEqual(rows["maker"]["net"], 0)
+        self.assertEqual(rows["maker"]["equity"], 9996)
+        self.assertEqual(rows["maker"]["cash"], 9993)
+        self.assertEqual(rows["maker"]["locked"], 3)
+        self.assertTrue(lab.settle(self.db, "maker", "y", NOW + 36 * 86400, 2))
+        self.assertEqual(lab.summary(self.db, "maker")["cash"], 9998)
+
+    def test_old_training_labels_do_not_create_fills_or_forward_evidence(self):
+        from quant import rapid
+
+        j = rapid.Journal(self.db)
+        feature = dict(at=NOW - 400, end=NOW - 90, closed=NOW - 30, x=[0.1], label=1)
+        self.db.put("training:rapid:5", [feature])
+        self.assertEqual(j.samples(5), [feature])
+        self.assertEqual(j.samples(15), [])
+        self.assertEqual(j.rows(""), [])
+        self.assertEqual(j.summary(NOW)["closed"], 0)
+
+    def test_lab_cannot_spend_another_strategys_balance(self):
+        with patch("quant.ledger.INITIAL", 5.0):
+            self.assertTrue(lab.record(self.db, "copy", "x", NOW, 4, {}))
+            self.assertFalse(lab.record(self.db, "copy", "y", NOW, 2, {}))
+            self.assertTrue(lab.record(self.db, "maker", "z", NOW, 5, {}))

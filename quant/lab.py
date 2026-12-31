@@ -4,7 +4,7 @@ import json
 import logging
 import threading
 import time
-from . import feed, signals
+from . import feed, ledger, signals
 from .rapid_stream import Stream, reason
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
         SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM snapshots WHERE name='paused' AND payload='true')
         AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
         AND (SELECT count(*) FROM lab_trades WHERE strategy=? AND closed IS NULL)<10
+        AND ? <= ? + (SELECT coalesce(sum(coalesce(pnl,-cost)),0) FROM lab_trades WHERE strategy=?)
         ON CONFLICT(strategy,identity) DO NOTHING RETURNING identity""",
         (
             strategy,
@@ -37,6 +38,9 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
             pnl,
             json.dumps(details, allow_nan=False),
             "retired:" + strategy,
+            strategy,
+            cost,
+            ledger.INITIAL,
             strategy,
         ),
     )
@@ -64,10 +68,20 @@ def settle(db, strategy, identity, now, pnl):
 
 
 def summary(db, strategy):
-    n, closed, pnl = db.execute(
-        "SELECT count(*),count(closed),coalesce(sum(pnl),0) FROM lab_trades WHERE strategy=?", (strategy,)
+    n, closed, pnl, locked = db.execute(
+        """SELECT count(*),count(closed),coalesce(sum(pnl),0),
+        coalesce(sum(CASE WHEN closed IS NULL THEN cost ELSE 0 END),0)
+        FROM lab_trades WHERE strategy=?""",
+        (strategy,),
     )
-    return dict(n=n, closed=closed, pnl=round(pnl, 5))
+    return dict(
+        n=n,
+        closed=closed,
+        pnl=round(pnl, 5),
+        initial=ledger.INITIAL,
+        cash=round(ledger.INITIAL + pnl - locked, 6),
+        locked=round(locked, 6),
+    )
 
 
 def publish(db, k, **fields):

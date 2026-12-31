@@ -33,7 +33,7 @@ async function main() {
           await p.locator(".rapid .buttons").waitFor({ timeout: 6000 });
           if (await p.locator(".rapid .summary").count()) {
             const panel = p.locator(".rapid");
-            assert.match(await panel.innerText(), /独立本金 \$1,000\.00/);
+            assert.match(await panel.innerText(), /独立本金 \$10,000\.00/);
             for (const m of [5, 15]) {
               await panel
                 .getByRole("button", { name: m + " 分钟", exact: true })
@@ -59,7 +59,10 @@ async function main() {
         if (name === "模拟账本") {
           await p.locator(".study").getByText("策略竞争与每日复盘", {exact:true}).waitFor({ timeout: 3000 });
           const chooser = p.locator(".study select");
-          if(await chooser.count()) {
+          if (await chooser.count()) {
+            assert.ok((await p.locator(".study").innerText()).includes("每项验证本金 $10,000.00"));
+          }
+          if((await chooser.locator("option").count())>1) {
             await chooser.selectOption({index:1});
             assert.ok(await chooser.inputValue());
           }

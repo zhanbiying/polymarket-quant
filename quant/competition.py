@@ -89,25 +89,33 @@ def decision(s):
 def report(db, now=None):
     now = int(time.time() if now is None else now)
     today = bucket(now)
-    start = midnight(today - 30)
+    started = db.get("validation", {}).get("started", 0)
+    start = max(started, midnight(today - 30))
+    locked = defaultdict(float)
+    realized = defaultdict(float)
     closed = defaultdict(list)
     daily = defaultdict(lambda: defaultdict(list))
     pending = defaultdict(int)
-    for key, stamp, cost, pnl in fetch(db, start):
+    # Balances cover the entire validation round, independent of the rolling score window.
+    for key, stamp, cost, pnl in fetch(db, started):
         if key not in NAMES:
             continue
         if stamp is None:
             pending[key] += 1
-        elif start <= stamp <= now:
+            locked[key] += cost
+        elif started <= stamp <= now:
             if not cost > 0 or not math.isfinite(cost) or not math.isfinite(pnl):
                 raise ValueError("invalid closed trade")
+            realized[key] += pnl
+            if stamp < start:
+                continue
             d = bucket(stamp)
             daily[d][key].append((stamp, cost, pnl))
             if d < today:
                 closed[key].append((stamp, cost, pnl))
     db.execute("CREATE TABLE IF NOT EXISTS strategy_reports(day TEXT PRIMARY KEY,payload TEXT NOT NULL)")
     history = []
-    for d in range(today, today - 31, -1):
+    for d in range(today, bucket(start) - 1, -1):
         day = ledger.day(midnight(d))
         rows = [dict(key=k, name=NAMES[k], **stats(v)) for k, v in sorted(daily[d].items())]
         if d < today:
@@ -135,6 +143,10 @@ def report(db, now=None):
                 key=key,
                 name=name,
                 pending=pending[key],
+                initial=ledger.INITIAL,
+                equity=round(ledger.INITIAL + realized[key], 6),
+                locked=round(locked[key], 6),
+                cash=round(ledger.INITIAL + realized[key] - locked[key], 6),
                 status=status,
                 why=prior.get("reason"),
                 retiredAt=prior.get("at"),
@@ -151,6 +163,8 @@ def report(db, now=None):
         db,
         "competition",
         rows=board,
+        started=started,
+        initial=ledger.INITIAL,
         history=history,
         day=history[0]["day"],
         active=sum(r["status"] == "参评" for r in board),

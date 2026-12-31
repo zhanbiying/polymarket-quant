@@ -5,10 +5,10 @@ import math
 from datetime import datetime, timezone, timedelta
 
 from . import feed, signals
+from .ledger import INITIAL
 
 COINS = ("BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "HYPE")
 MINUTES = (5, 15)
-INITIAL = 1000.0
 MAX_OPEN = 7
 DAY_STOP = 30
 TOTAL_STOP = 100
@@ -176,7 +176,11 @@ class Journal:
         ]
 
     def samples(self, minutes):
-        return self.rows("WHERE minutes=? AND closed IS NOT NULL ORDER BY closed DESC, slug LIMIT 3000", (minutes,))
+        rows = self.rows("WHERE minutes=? AND closed IS NOT NULL ORDER BY closed DESC, slug LIMIT 3000", (minutes,))
+        # Only training receives previous features. Forward tests read this round's journal directly.
+        if len(rows) < 3000:
+            rows.extend(self.db.get(f"training:rapid:{minutes}", [])[: 3000 - len(rows)])
+        return rows
 
     def record(self, r):
         # Respect both pause controls at the database boundary, including during rechecks.

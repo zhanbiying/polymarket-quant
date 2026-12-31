@@ -165,7 +165,7 @@ class TestRapid(unittest.TestCase):
         self.assertTrue(self.j.record(r))
         self.assertFalse(self.j.record(r))
         s = self.j.summary(T + 69)
-        self.assertAlmostEqual(s["cash"] + s["locked"], 1000)
+        self.assertAlmostEqual(s["cash"] + s["locked"], 10000)
         j = rapid.Journal(self.db)
         for change in [
             dict(resolutionStatus="pending"),
@@ -182,7 +182,7 @@ class TestRapid(unittest.TestCase):
         s = rapid.Journal(self.db).summary(T + 340)
         self.assertEqual(s["active"], 0)
         self.assertEqual(s["wins"], 1)
-        self.assertAlmostEqual(s["cash"], 1000 + r["order"]["qty"] - r["order"]["cost"])
+        self.assertAlmostEqual(s["cash"], 10000 + r["order"]["qty"] - r["order"]["cost"])
         self.assertEqual(s["hours"][0]["hits"], 1)
         self.assertEqual(self.db.get("ledger")["cash"], 9977.88)
 
@@ -196,7 +196,7 @@ class TestRapid(unittest.TestCase):
         s = self.j.summary(T + 343)
         self.assertEqual(s["closed"], 0)
         self.assertEqual(s["hours"][0]["pred"], 1)
-        self.assertEqual(s["cash"], 1000)
+        self.assertEqual(s["cash"], 10000)
 
     def test_ledger_loss_and_day_reset(self):
         rows = [dict(row(), pnl=-10, closed=T, label=0)] * 3

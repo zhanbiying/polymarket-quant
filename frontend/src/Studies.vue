@@ -9,7 +9,14 @@ const day = computed(
     review.value?.history?.[0],
 );
 const money = (n) =>
-  n == null ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toFixed(2);
+  n == null
+    ? "—"
+    : (n < 0 ? "−" : "") +
+      "$" +
+      Math.abs(n).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
 const pct = (n) => (n == null ? "—" : (100 * n).toFixed(2) + "%");
 const stamp = (n) =>
   n
@@ -277,6 +284,20 @@ const stamp = (n) =>
       复盘待更新 {{ review?.error || "" }} · 请核对上次更新时间
     </p>
     <template v-if="review?.rows">
+      <p v-if="review.initial" class="sub">
+        <strong>每项验证本金 {{ money(review.initial) }}</strong>
+        <span v-if="review.started">
+          · 北京时间
+          {{
+            new Date((review.started + 28800) * 1000)
+              .toISOString()
+              .slice(0, 19)
+              .replace("T", " ")
+          }}
+          开始</span
+        >
+        <br />普通和极速各有独立总账，分策略按相同本金对比，金额不可相加。可用余额已扣待结算成本。
+      </p>
       <p class="sub">
         近 30 个完整自然日 · {{ review.active }} 项参评 ·
         {{ review.retired }} 项已淘汰 ·
@@ -288,6 +309,9 @@ const stamp = (n) =>
             <tr>
               <th>策略</th>
               <th>状态</th>
+              <th>本轮权益</th>
+              <th>可用余额</th>
+              <th>待结算成本</th>
               <th>结算 / 天数</th>
               <th>胜率</th>
               <th>净收益</th>
@@ -303,6 +327,9 @@ const stamp = (n) =>
             <tr v-for="(r, i) in review.rows" :key="r.key">
               <td>{{ r.status === "参评" ? i + 1 + ". " : "" }}{{ r.name }}</td>
               <td>{{ r.status }}</td>
+              <td>{{ money(r.equity) }}</td>
+              <td>{{ money(r.cash) }}</td>
+              <td>{{ money(r.locked) }}</td>
               <td>{{ r.n }} / {{ r.days }}</td>
               <td>{{ pct(r.hit) }}</td>
               <td>{{ money(r.net) }}</td>
