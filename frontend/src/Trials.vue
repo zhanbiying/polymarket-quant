@@ -21,10 +21,11 @@ const labels = computed(() => {
   }
   if (!props.period)
     Object.assign(all, {
-      horizon:"跨周期配对",
+      horizon: "跨周期配对",
       logic: "全市场组合逻辑",
       fair15: "公允价值 · 15 分钟",
       fair5: "公允价值 · 5 分钟",
+      adaptive: "自适应做市",
       prob_weather: "普通实验 · 天气",
       prob_economy: "普通实验 · 经济",
       wx04: "气象 · 4%",
@@ -72,7 +73,7 @@ function status(k) {
       每项独立本金 $10,000.00，使用新行情模拟，盈亏仅计入各自账本。{{
         period
           ? "上方严格账户仍需通过验证。下表显示本次启动以来最近一次检查。"
-          : "两档普通模型和三档气象门槛独立验证，8% 为原气象对照组。"
+          : "跨周期、组合、公允价值和自适应做市各自验证。8% 为原气象对照组。"
       }}
     </p>
     <p class="warning" v-if="!valid">

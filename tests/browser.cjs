@@ -71,10 +71,16 @@ async function main() {
             assert.ok(await chooser.inputValue());
           }
         }
-        if (name === "套利扫描")
+        if (name === "套利扫描") {
+          const text=await p.locator("body").innerText();
+          for (const title of ["全市场组合逻辑","跨周期配对","Polymarket × Kalshi","自适应做市"])
+            assert.ok(text.includes(title), title);
           await p.locator(".tabs").getByText("互斥事件").click();
-        if (name === "概率模型")
+        }
+        if (name === "概率模型") {
+          await p.getByText("公允价值与已实现波动率",{exact:true}).waitFor();
           await p.locator(".tabs").getByText("经济").click();
+        }
         if (name === "钱包追踪" && (await p.locator("section:not(.study) tbody tr").count()) > 1) {
           const r = p.locator("section:not(.study) tbody tr").nth(1);
           await r.click();

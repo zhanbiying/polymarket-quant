@@ -158,9 +158,10 @@ def pair_tick(db, markets, books, ideas, now):
 
 class Pairs:
     def __init__(self):
-        from .making import Bands
+        from .making import Bands, Adaptive
 
         self.maker = Bands()
+        self.adaptive = Adaptive()
         self.stream = Stream()
         self.reduced_until = 0
         self.ideas = {}
@@ -182,7 +183,16 @@ class Pairs:
         db.pair_marks = books
         if err:
             self.reduced_until = now + 180
-        edges = self.maker.update(db, self.markets, books, self.stream.drain(), now)
+        ticks = self.stream.drain()
+        edges = self.maker.update(db, self.markets, books, ticks, now)
+        try:
+            self.adaptive.update(db, self.markets, books, ticks, now)
+            if report:
+                self.adaptive.report(db)
+        except Exception as exc:
+            self.adaptive.orders.clear()
+            self.adaptive.windows.clear()
+            publish(db, "adaptive", error=reason(exc), bids=0)
         rows = pair_tick(db, self.markets, books, self.ideas, now)
         self.checks += len(rows)
         if report:
@@ -208,6 +218,7 @@ def resolve_singles(db):
         "weather",
         "copy",
         "maker",
+        "adaptive",
         "exclusive",
         "logic",
         "fair15",

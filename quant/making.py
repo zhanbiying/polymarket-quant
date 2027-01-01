@@ -1,7 +1,8 @@
 """Paper-only adaptation of Polymarket's open-source Bands model."""
 
 import math
-from itertools import combinations
+from collections import deque
+from itertools import combinations, pairwise
 from . import lab, signals
 
 QTY = 5
@@ -53,20 +54,33 @@ def bid(m, i, b, now, old):
 
 
 class Bands:
+    strategy = "maker"
+    lifetime = 12
+    propose = staticmethod(bid)
+
+    def can_fill(self, order, books, size, now):
+        return True
+
+    def on_fill(self, order):
+        pass
+
     def __init__(self):
         self.orders = {}
         self.multi = {}
         self.seen = set()
+        self.inventory = set()
         self.refresh = 0
         self.paused = False
 
     def update(self, db, markets, books, ticks, now):
         if now >= self.refresh:
-            self.seen = {d["token"] for _, d, _ in lab.pending(db, "maker")}
+            pending = lab.pending(db, self.strategy)
+            self.seen = {d["token"] for _, d, _ in pending}
+            self.inventory = {d.get("group") for _, d, _ in pending}
             self.refresh = now + 30
         if now >= getattr(self, "next_control", 0):
             self.next_control = now + 2
-            self.paused = db.get("paused", False) or db.get("retired:maker", False)
+            self.paused = db.get("paused", False) or db.get("retired:" + self.strategy, False)
         if self.paused:
             self.orders.clear()
         active = {m["condition"]: m for m in markets if m["end"] > now + 30}
@@ -76,15 +90,17 @@ class Bands:
                 continue
             if (
                 not 0 <= now - ts <= 2
-                or not 1 <= ts - order["placed"] <= 12
+                or not 1 <= ts - order["placed"] <= self.lifetime
+                or not self.can_fill(order, books, size, now)
                 or not 0 < price < order["price"]
                 or not 10 * QTY <= size < 1e12
                 or books[token].get("tick") != order["tick"]
             ):
                 continue
             cost = QTY * (order["price"] + signals.BUFFER)
-            if lab.record(db, "maker", token, now, cost, dict(order, trade=ts, through=price, size=size)):
+            if lab.record(db, self.strategy, token, now, cost, dict(order, trade=ts, through=price, size=size)):
                 self.seen.add(token)
+                self.on_fill(order)
             self.orders.pop(token, None)
         new = {}
         groups = {}
@@ -94,17 +110,18 @@ class Bands:
                 continue
             if abs(sum(x[s][0][0] for x in (a, b) for s in ("asks", "bids")) / 2 - 1) > 0.02:
                 continue
-            if m.get("neg"):
+            if self.strategy == "maker" and m.get("neg"):
                 leg = signals.quote(m, 1, books, now, QTY)
                 if leg:
                     groups.setdefault((m["neg"], m["event"], m["end"]), []).append((m, leg))
             for i, t in enumerate(m["tokens"]):
                 if not self.paused and t not in self.seen:
-                    order = bid(m, i, books[t], now, self.orders.get(t))
+                    order = self.propose(m, i, books[t], now, self.orders.get(t))
                     if order:
                         new[t] = order
         self.orders = new
-        return self.cross(db, groups, now)
+        if self.strategy == "maker":
+            return self.cross(db, groups, now)
 
     def cross(self, db, groups, now):
         ideas = {}
@@ -135,3 +152,101 @@ class Bands:
             db, "maker", bids=len(self.orders), rows=list(self.orders.values())[:6], **lab.summary(db, "maker")
         )
         lab.publish(db, "exclusive", **edges, **lab.summary(db, "exclusive"))
+
+
+class Adaptive(Bands):
+    """Parallel bands with a short quote life, measured mid risk and queue checks."""
+
+    strategy = "adaptive"
+    lifetime = 6
+
+    def __init__(self):
+        super().__init__()
+        self.windows = {}
+        self.cancels = 0
+        self.fills = 0
+
+    def update(self, db, markets, books, ticks, now):
+        if self.paused:
+            self.windows.clear()
+        self.windows = {t: w for t, w in self.windows.items() if t in books and w and 0 <= now - w[-1][0] <= 3}
+        old = self.orders.copy()
+        filled = self.fills
+        super().update(db, markets, books, ticks, now)
+        changed = sum(self.orders.get(t) is not b for t, b in old.items())
+        self.cancels += max(0, changed - (self.fills - filled))
+
+    def propose(self, m, i, b, now, old):
+        token = m["tokens"][i]
+        # Skip the opposite side once exposed. Do not pyramid into one event.
+        if self.group(m) in self.inventory or len(self.seen) >= 10 or now - b["ts"] > 2:
+            return
+        base = bid(m, i, b, now, None)
+        if not base:
+            return
+        w = self.windows.setdefault(token, deque(maxlen=30))
+        top = b["bids"][0][0]
+        ask = b["asks"][0][0]
+        mid = (top + ask) / 2
+        if w and b["ts"] < w[-1][0]:
+            w.clear()
+            return
+        if not w or w[-1][0] < b["ts"]:
+            w.append((b["ts"], mid))
+        while w and now - w[0][0] > 30:
+            w.popleft()
+        if len(w) < 4:
+            return
+        volatility = math.sqrt(sum((x[1] - y[1]) ** 2 for x, y in pairwise(w)) / (len(w) - 1))
+        buys, sells = [sum(v for _, v in b[k][:3]) for k in ("bids", "asks")]
+        if not all(0 < v < 1e12 for v in (buys, sells)):
+            return
+        skew = (buys - sells) / (buys + sells)
+        if volatility > 0.025 or abs(skew) > 0.85 or ask - top > 0.05:
+            return
+        tick = base["tick"]
+        margin = (
+            max(0.008, tick, (ask - top) / 2) + 1.5 * volatility + 0.012 * max(0, -skew) + 0.001 * len(self.seen)
+        )
+        price = round(math.floor((mid - margin + 1e-9) / tick) * tick, 4)
+        if not 0 < price <= top:
+            return
+        if old and old["tick"] == tick and old["price"] == price and now - old["placed"] < self.lifetime:
+            return old
+        ahead = sum(size for p, size in b["bids"] if p == price)
+        return dict(
+            base,
+            price=price,
+            queue=ahead,
+            margin=margin,
+            volatility=volatility,
+            imbalance=skew,
+            group=self.group(m),
+        )
+
+    @staticmethod
+    def group(m):
+        return str(m.get("event") or m["condition"])
+
+    def can_fill(self, order, books, size, now):
+        return (
+            order["group"] not in self.inventory
+            and size >= order["queue"] + 10 * QTY
+            and now - books[order["token"]]["ts"] <= 2
+        )
+
+    def on_fill(self, order):
+        self.inventory.add(order["group"])
+        self.fills += 1
+
+    def report(self, db):
+        lab.publish(
+            db,
+            self.strategy,
+            bids=len(self.orders),
+            cancels=self.cancels,
+            tracked=len(self.windows),
+            paused=self.paused,
+            rows=list(self.orders.values())[:6],
+            **lab.summary(db, self.strategy),
+        )

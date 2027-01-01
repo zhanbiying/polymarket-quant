@@ -60,8 +60,10 @@ def stats(trades):
         wins += pnl > 0
         days[bucket(ts)] += pnl
     n = len(trades)
+    uncertainty = 2 * statistics.stdev(days.values()) * math.sqrt(len(days)) if len(days) > 1 else 0
     return dict(
         n=n,
+        uncertainty=round(uncertainty, 6),
         wins=wins,
         days=len(days),
         hit=wins / n if n else None,
@@ -75,14 +77,28 @@ def stats(trades):
     )
 
 
-def decision(s):
+def losing_weeks(trades, today):
+    # Require two disjoint completed weeks of negative cost-adjusted performance.
+    windows = []
+    for end in (today - 7, today):
+        rows = [r for r in trades if end - 7 <= bucket(r[0]) < end]
+        s = stats(rows)
+        if s["n"] < 30 or s["days"] < 5:
+            return False
+        windows.append(s["roi"])
+    return all(v is not None and v <= -0.05 for v in windows)
+
+
+def decision(s, persistent=False):
     if s["n"] < 30 or s["days"] < 7:
         return "观察", None
     if s["draw"] >= 30:
         return "淘汰", "30 日已结算最大回撤达到 30 美元"
     if s["upper"] < 0:
         return "淘汰", "活跃日平均净收益加两倍标准误仍为负"
-    if s["net"] <= 0:
+    if persistent and s["net"] < 0:
+        return "淘汰", "连续两个 7 日窗口各至少 30 笔、5 个结算日，收益成本比均不高于 −5%，且 30 日净亏损"
+    if s["net"] <= s["draw"] + s.get("uncertainty", 0):
         return "观察", None
     return "参评", None
 
@@ -130,7 +146,7 @@ def report(db, now=None):
     balances = db.get("lab:balances", {})
     for key, name in NAMES.items():
         s = stats(closed[key])
-        status, why = decision(s)
+        status, why = decision(s, losing_weeks(closed[key], today))
         mark = "retired:" + key
         memo = "training:exit:" + key
         if why and not db.get(mark, False):
@@ -164,7 +180,7 @@ def report(db, now=None):
                 retiredAt=prior.get("at"),
                 today=stats(daily[today][key])["net"],
                 week=stats([r for r in closed[key] if bucket(r[0]) >= today - 7])["net"],
-                score=(s["net"] - s["draw"]) / s["cost"] if status == "参评" else None,
+                score=(s["net"] - s["draw"] - s["uncertainty"]) / s["cost"] if status == "参评" else None,
                 **s,
             )
         )

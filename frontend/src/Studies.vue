@@ -379,6 +379,7 @@ const stamp = (n) =>
           <tr
             v-for="[k, label] in [
               ['maker', 'Bands 双向做市'],
+              ['adaptive', '自适应做市'],
               ['exclusive', '互斥合约套利'],
               ['spread', '跨平台价差'],
             ]"
@@ -398,6 +399,52 @@ const stamp = (n) =>
       {{ labs.exclusive?.comparisons ?? 0 }} 对，最佳扣费差额
       {{ money(labs.exclusive?.best) }}。
     </p>
+    <h3>自适应做市 · 与 Bands 同步观察</h3>
+    <p class="warning" v-if="labs.adaptive?.error">{{ labs.adaptive.error }}</p>
+    <p class="sub" v-if="labs.adaptive">
+      {{ stamp(labs.adaptive.at) }} ·
+      {{
+        labs.adaptive.paused
+          ? "已停止挂单"
+          : now - labs.adaptive.at > 12
+            ? "行情待更新"
+            : "观察中"
+      }}
+      · 有效挂单 {{ now - labs.adaptive.at <= 12 ? labs.adaptive.bids : 0 }} 个
+      · 本次启动撤换
+      {{ labs.adaptive.cancels ?? 0 }}
+      次。按中间价波动、买卖深度和持仓调整报价，同事件限一笔未平仓。
+    </p>
+    <div
+      class="grid"
+      v-if="labs.adaptive?.rows?.length && now - labs.adaptive.at <= 12"
+    >
+      <table>
+        <thead>
+          <tr>
+            <th>合约</th>
+            <th>方向</th>
+            <th>买价</th>
+            <th>距中间价目标</th>
+            <th>同价排队量</th>
+            <th>深度失衡</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="r in labs.adaptive.rows.filter((r) => now - r.placed <= 6)"
+            :key="r.token"
+          >
+            <td>{{ r.title }}</td>
+            <td>{{ r.side }}</td>
+            <td>{{ r.price }}</td>
+            <td>{{ money(r.margin) }}</td>
+            <td>{{ r.queue }}</td>
+            <td>{{ pct(r.imbalance) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <h3>Polymarket × Kalshi · 7 币种 / 15 分钟</h3>
     <p class="sub">
       {{ stamp(labs.spread?.at) }} ·
@@ -510,6 +557,7 @@ const stamp = (n) =>
               <th>净收益</th>
               <th>收益 / 成本</th>
               <th>最大回撤</th>
+              <th>波动扣减</th>
               <th>评分</th>
               <th>近 7 日</th>
               <th>今日</th>
@@ -533,6 +581,7 @@ const stamp = (n) =>
               <td>{{ money(r.net) }}</td>
               <td>{{ pct(r.roi) }}</td>
               <td>{{ money(r.draw) }}</td>
+              <td>{{ money(r.uncertainty) }}</td>
               <td>{{ pct(r.score) }}</td>
               <td>{{ money(r.week) }}</td>
               <td>{{ money(r.today) }}</td>
@@ -543,8 +592,10 @@ const stamp = (n) =>
       </div>
       <p class="sub">
         至少 30 笔结算、覆盖 7
-        个结算日且净盈利才参评。评分为净收益扣除最大回撤后除以成交成本。达到样本门槛后，回撤达
-        30 美元或日均盈亏加两倍标准误仍为负，停止新增模拟，旧仓继续结算。
+        个结算日且扣减后为正才参评。评分为净收益减最大回撤、再减日净收益标准差的两倍乘以结算天数平方根，最后除以成交成本。达到样本门槛后，回撤达
+        30 美元或日均盈亏加两倍标准误仍为负，停止新增模拟，旧仓继续结算。若 30
+        日净亏，最近两个独立 7 日窗口各至少 30 笔、覆盖 5 天且收益成本比均不高于
+        −5%，也执行淘汰。
       </p>
       <p
         class="warning"
