@@ -26,6 +26,56 @@ const stamp = (n) =>
     : "尚未更新";
 </script>
 <template>
+  <section class="panel study" v-if="page === 2">
+    <div class="head">
+      <h2>公允价值与已实现波动率</h2>
+      <small>{{ stamp(labs.fair?.asOf) }}</small>
+    </div>
+    <p class="sub">
+      用 Binance 现货 90
+      分钟收益估算涨跌概率，参考价与合约结算源有偏差。每分钟前 25
+      秒评估，扣费后估计差额至少 $0.08 才复核。5 / 15 分钟独立模拟。
+    </p>
+    <template v-if="labs.fair">
+      <p class="warning" v-if="labs.fair.error || now - labs.fair.at > 40">
+        模型数据等待更新 {{ labs.fair.error }}
+      </p>
+      <p class="sub" v-if="Object.keys(labs.fair.errors || {}).length">
+        <span v-for="(s, c) in labs.fair.errors" :key="c"
+          >{{ c }} · {{ s }}　</span
+        >
+      </p>
+      <div class="grid" v-if="labs.fair.rows?.length">
+        <table>
+          <thead>
+            <tr>
+              <th>场次</th>
+              <th>开场估值 / 最近收盘</th>
+              <th>已实现 / 加权年化波动</th>
+              <th>模型涨概率</th>
+              <th>方向 / 含费成本</th>
+              <th>每份估计差额</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in labs.fair.rows" :key="r.coin + r.minutes">
+              <td>{{ r.coin }} · {{ r.minutes }} 分钟</td>
+              <td>
+                {{ +r.reference.toPrecision(6) }} / {{ +r.spot.toPrecision(6) }}
+              </td>
+              <td>{{ pct(r.rv) }} / {{ pct(r.ewma) }}</td>
+              <td>{{ pct(r.p) }}</td>
+              <td>{{ r.side }} {{ money(r.ask) }}</td>
+              <td>{{ money(r.edge) }}</td>
+              <td>{{ now - r.at > 25 ? "快照已过期" : r.status }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="sub" v-else>等待已完成的分钟数据和场次目录。</p>
+    </template>
+  </section>
   <section class="panel study" v-if="page === 1">
     <div class="head">
       <h2>全市场组合逻辑</h2>

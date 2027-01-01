@@ -16,6 +16,8 @@ ORDINARY = {"天气": "prob_weather", "经济": "prob_economy"}
 NAMES = {
     **FAST,
     "logic": "全市场组合逻辑",
+    "fair15": "公允价值 · 15 分钟",
+    "fair5": "公允价值 · 5 分钟",
     "horizon": "跨周期配对",
     "wx04": "气象 · 4%",
     "wx12": "气象 · 12%",

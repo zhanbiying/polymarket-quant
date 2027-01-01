@@ -40,7 +40,9 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
             pnl,
             json.dumps(details, allow_nan=False),
             "retired:" + strategy,
-            "rapid_paused" if strategy.startswith("trial_") or strategy == "horizon" else "paused",
+            "rapid_paused"
+            if strategy.startswith("trial_") or strategy in ("horizon", "fair5", "fair15")
+            else "paused",
             strategy,
             cost,
             ledger.INITIAL,
@@ -208,6 +210,8 @@ def resolve_singles(db):
         "maker",
         "exclusive",
         "logic",
+        "fair15",
+        "fair5",
         "horizon",
         *experiments.ORDINARY.values(),
         *experiments.WEATHER,
@@ -232,7 +236,9 @@ def resolve_singles(db):
 
 def start(db, stop):
     setup(db)
-    from . import aligned, logic
+    from . import aligned, logic, fair
+
+    schedule(db, stop, "fair", fair.Fair(), 1.5)
 
     schedule(db, stop, "logic", logic.scan, 2)
 

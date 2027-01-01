@@ -23,6 +23,8 @@ const labels = computed(() => {
     Object.assign(all, {
       horizon:"跨周期配对",
       logic: "全市场组合逻辑",
+      fair15: "公允价值 · 15 分钟",
+      fair5: "公允价值 · 5 分钟",
       prob_weather: "普通实验 · 天气",
       prob_economy: "普通实验 · 经济",
       wx04: "气象 · 4%",

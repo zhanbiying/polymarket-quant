@@ -360,6 +360,7 @@ class Engine:
                     self.trials.observe(m, books, now)
                 except Exception as exc:
                     log.warning("Experiment skipped: %s", reason(exc))
+        self.db.stream_markets = dict(self.markets)
         self.db.stream_marks = marks
         if publish:
             self.db.put(
