@@ -21,6 +21,7 @@ const labels = computed(() => {
   }
   if (!props.period)
     Object.assign(all, {
+      horizon:"跨周期配对",
       prob_weather: "普通实验 · 天气",
       prob_economy: "普通实验 · 经济",
       wx04: "气象 · 4%",

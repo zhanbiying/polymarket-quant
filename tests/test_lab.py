@@ -322,7 +322,7 @@ class LabTests(unittest.TestCase):
         competition.report(self.db, NOW)
         report = self.db.get("lab:competition")
         self.assertEqual(len(report["history"]), 1)
-        self.assertEqual(len(report["rows"]), 20)
+        self.assertEqual(len(report["rows"]), len(competition.NAMES))
         self.assertTrue(all(r["cash"] == r["equity"] == r["initial"] == 10000 for r in report["rows"]))
         self.assertTrue(lab.record(self.db, "maker", "x", NOW, 5, {}, -4))
         self.assertTrue(lab.record(self.db, "maker", "y", NOW + 1, 3, {}))

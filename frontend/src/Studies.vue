@@ -28,6 +28,67 @@ const stamp = (n) =>
 <template>
   <section class="panel study" v-if="page === 1">
     <div class="head">
+      <h2>跨周期配对 · 5 / 15 分钟</h2>
+      <small>{{ stamp(labs.horizon?.at) }}</small>
+    </div>
+    <p class="sub">
+      每刻钟的最后 5 分钟比较 7
+      个币种。低基准买涨，高基准买跌。两边含费总成本不超过 $0.98 才复核。
+    </p>
+    <template v-if="labs.horizon">
+      <p
+        class="warning"
+        v-if="labs.horizon.error || now - labs.horizon.at > 15"
+      >
+        行情待更新 {{ labs.horizon.error }}
+      </p>
+      <p class="sub">
+        {{
+          labs.horizon.window
+            ? "同到期窗口内"
+            : "下次窗口 " + stamp(labs.horizon.nextWindow)
+        }}
+        · 本次启动检查 {{ labs.horizon.checks }} 次 · 达标
+        {{ labs.horizon.qualified }} 次 · 累计成交 {{ labs.horizon.n }} 笔 ·
+        已结算 {{ money(labs.horizon.pnl) }}
+      </p>
+      <div
+        class="grid"
+        v-if="
+          !labs.horizon.error &&
+          now - labs.horizon.at <= 12 &&
+          labs.horizon.rows?.length
+        "
+      >
+        <table>
+          <thead>
+            <tr>
+              <th>配对</th>
+              <th>低 / 高基准价</th>
+              <th>每组成本</th>
+              <th>最低支付减成本</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in labs.horizon.rows" :key="r.title">
+              <td>{{ r.title }}</td>
+              <td>
+                {{ r.strikes.map((v) => Number(v.toPrecision(7))).join(" / ") }}
+              </td>
+              <td>{{ r.cost.toFixed(4) }}</td>
+              <td>{{ r.edge.toFixed(4) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="sub" v-else-if="labs.horizon.window">
+        等待基准价和同步的可成交报价。
+      </p>
+    </template>
+    <p v-else class="sub">等待首次扫描</p>
+  </section>
+  <section class="panel study" v-if="page === 1">
+    <div class="head">
       <h2>实时双边套利 · 独立模拟</h2>
       <small>北京时间 {{ stamp(labs.pair?.at) }}</small>
     </div>

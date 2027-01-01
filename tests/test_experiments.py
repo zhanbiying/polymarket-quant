@@ -66,7 +66,7 @@ class TestTrials(unittest.TestCase):
             self.assertEqual(rows[k]["pending"], 0)
             self.assertEqual(rows[k]["cash"], rows[k]["equity"])
             self.assertEqual(rows[k]["pnl"] > 0, "cat" not in k)
-        self.assertEqual(len(self.db.get("lab:competition")["rows"]), 20)
+        self.assertEqual(len(self.db.get("lab:competition")["rows"]), len(competition.NAMES))
 
     def test_stale_fit_and_pause(self):
         self.fast.models[5] = T - 1200, self.fast.models[5][1]

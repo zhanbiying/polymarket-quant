@@ -40,7 +40,7 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
             pnl,
             json.dumps(details, allow_nan=False),
             "retired:" + strategy,
-            "rapid_paused" if strategy.startswith("trial_") else "paused",
+            "rapid_paused" if strategy.startswith("trial_") or strategy == "horizon" else "paused",
             strategy,
             cost,
             ledger.INITIAL,
@@ -202,9 +202,17 @@ def resolve_singles(db):
     from . import experiments
 
     payments = {}
-    for strategy in ("weather", "copy", "maker", "exclusive", *experiments.ORDINARY.values(), *experiments.WEATHER):
+    for strategy in (
+        "weather",
+        "copy",
+        "maker",
+        "exclusive",
+        "horizon",
+        *experiments.ORDINARY.values(),
+        *experiments.WEATHER,
+    ):
         for identity, m, cost in pending(db, strategy):
-            legs = m["legs"] if strategy == "exclusive" else [m]
+            legs = m.get("legs") or [m]
             if max(l["end"] for l in legs) > time.time():
                 continue
             try:
@@ -223,6 +231,9 @@ def resolve_singles(db):
 
 def start(db, stop):
     setup(db)
+    from . import aligned
+
+    schedule(db, stop, "horizon", aligned.Aligned(), 2)
     pairs = Pairs()
     schedule(db, stop, "pair", pairs, 0.5)
     from . import weather
