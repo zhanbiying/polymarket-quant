@@ -145,7 +145,10 @@ const stamp = (n) =>
       <p class="sub">
         {{
           labs.horizon.window
-            ? "同到期窗口内"
+            ? "同到期窗口内 · 基准价与规则匹配 " +
+              (labs.horizon.matched ?? 0) +
+              "/7 · 有效报价 " +
+              (labs.horizon.rows?.length ?? 0)
             : "下次窗口 " + stamp(labs.horizon.nextWindow)
         }}
         · 本次启动检查 {{ labs.horizon.checks }} 次 · 达标

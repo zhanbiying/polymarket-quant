@@ -34,6 +34,30 @@ class AlignedTests(unittest.TestCase):
         self.spec = next(aligned.pairs(self.rows, self.t))
         self.books = {k: dict(ts=self.t, minimum=5, asks=[(0.45, 55)], bids=[(0.44, 60)]) for k in ("15", "6")}
 
+    def test_cutoff_moves_and_missing_metadata_retries(self):
+        with patch.object(feed, "read", return_value=[]) as query:
+            for t in [self.t, self.t + 8]:
+                self.assertEqual(aligned.events(t), {})
+                filters = dict(query.call_args.args[1])
+                self.assertEqual(feed.epoch(filters["end_date_min"]), t + 15)
+                self.assertEqual(filters["closed"], "false")
+        job = aligned.Aligned()
+        with (
+            patch.object(aligned, "events", side_effect=[{}, self.rows]),
+            patch("time.time", return_value=self.t) as clock,
+        ):
+            job(self.db)
+            self.assertEqual(self.db.get("lab:horizon")["matched"], 0)
+            clock.return_value = self.t + 9
+            job(self.db)
+            report = self.db.get("lab:horizon")
+            self.assertEqual(report["matched"], 1)
+            self.assertFalse(report["rows"])
+            clock.return_value = self.t + 10
+            self.db.stream_marks = {k: dict(b, ts=self.t + 10) for k, b in self.books.items()}
+            job(self.db)
+            self.assertEqual(len(self.db.get("lab:horizon")["rows"]), 1)
+
     def test_guard_and_direction(self):
         q = aligned.quote(self.spec, self.books, self.t)
         self.assertEqual([l["side"] for l in q["legs"]], ["Up", "Down"])

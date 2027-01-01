@@ -10,7 +10,11 @@ EDGE = 0.02
 
 def events(now):
     slots = rapid.slots(now)
-    params = [("limit", len(slots))] + [("slug", s) for s in slots]
+    # Fresh window queries must exclude closing markets. A fixed slug-only page can
+    # retain the pre-open response with missing official strikes for several minutes.
+    params = [("limit", len(slots)), ("closed", "false"), ("end_date_min", feed.iso(int(now) + 15))] + [
+        ("slug", s) for s in slots
+    ]
     rows = {}
     for event in feed.read(feed.GAMMA + "/events", params):
         try:
@@ -111,8 +115,10 @@ class Aligned:
         now = time.time()
         rows = []
         new = {}
+        window = due <= now < start + 885
+        comparable = list(pairs(self.rows, now)) if window else []
         if window:
-            for spec in pairs(self.rows, now):
+            for spec in comparable:
                 q = quote(spec, getattr(db, "stream_marks", {}), now)
                 if not q:
                     continue
@@ -129,6 +135,7 @@ class Aligned:
             db,
             "horizon",
             window=window,
+            matched=len(comparable),
             nextWindow=due if now < due else due + 900,
             rows=sorted(rows, key=lambda r: r["cost"]),
             checks=self.checks,
