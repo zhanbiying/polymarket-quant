@@ -15,6 +15,7 @@ WEATHER = {"wx04": 0.04, "wx12": 0.12}
 ORDINARY = {"天气": "prob_weather", "经济": "prob_economy"}
 NAMES = {
     **FAST,
+    "logic": "全市场组合逻辑",
     "horizon": "跨周期配对",
     "wx04": "气象 · 4%",
     "wx12": "气象 · 12%",

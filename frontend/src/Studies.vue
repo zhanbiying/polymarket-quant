@@ -28,6 +28,56 @@ const stamp = (n) =>
 <template>
   <section class="panel study" v-if="page === 1">
     <div class="head">
+      <h2>全市场组合逻辑</h2>
+      <small>{{ stamp(labs.logic?.at) }}</small>
+    </div>
+    <p class="sub">
+      逐页扫描开放事件，比较同源价格阶梯和互斥组合。每腿 5 份，扣费后每组至少剩
+      $0.02 并复核新报价。按各腿实际结果结算。
+    </p>
+    <template v-if="labs.logic">
+      <p class="warning" v-if="labs.logic.error || now - labs.logic.at > 90">
+        目录或盘口待更新 {{ labs.logic.error }}
+      </p>
+      <p class="sub">
+        已完成 {{ labs.logic.rounds }} 轮 · 本轮 {{ labs.logic.events }} 个事件
+        / {{ labs.logic.markets }} 个合约 · 无可验证组合
+        {{ labs.logic.skipped }} 个事件 · 规则匹配 {{ labs.logic.groups }} 组 ·
+        报价不足 {{ labs.logic.unpriced }} 批
+      </p>
+      <p class="sub">
+        有效比较 {{ labs.logic.checked }} 次 · 初筛达标
+        {{ labs.logic.qualified }} 次 · 累计模拟成交 {{ labs.logic.n }} 笔 ·
+        已结算 {{ money(labs.logic.pnl) }}
+      </p>
+      <div class="grid" v-if="labs.logic.rows?.length">
+        <table>
+          <thead>
+            <tr>
+              <th>本轮历史快照</th>
+              <th>组合</th>
+              <th>示例合约</th>
+              <th>每组成本</th>
+              <th>规则最低支付</th>
+              <th>扣费后差额</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in labs.logic.rows" :key="i">
+              <td>{{ stamp(r.at) }}</td>
+              <td>{{ r.name }}</td>
+              <td>{{ r.title }}</td>
+              <td>{{ money(r.cost) }}</td>
+              <td>{{ money(r.floor) }}</td>
+              <td>{{ money(r.edge) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+  </section>
+  <section class="panel study" v-if="page === 1">
+    <div class="head">
       <h2>跨周期配对 · 5 / 15 分钟</h2>
       <small>{{ stamp(labs.horizon?.at) }}</small>
     </div>

@@ -207,6 +207,7 @@ def resolve_singles(db):
         "copy",
         "maker",
         "exclusive",
+        "logic",
         "horizon",
         *experiments.ORDINARY.values(),
         *experiments.WEATHER,
@@ -231,7 +232,9 @@ def resolve_singles(db):
 
 def start(db, stop):
     setup(db)
-    from . import aligned
+    from . import aligned, logic
+
+    schedule(db, stop, "logic", logic.scan, 2)
 
     schedule(db, stop, "horizon", aligned.Aligned(), 2)
     pairs = Pairs()
