@@ -242,11 +242,11 @@ def historical(item):
     }
 
 
-def leaderboard():
-    return read(DATA + "/leaderboard", {"time_period": "month", "limit": 10})["data"]
+def leaderboard(limit=10):
+    return read(DATA + "/leaderboard", {"time_period": "month", "limit": limit})["data"]
 
 
-def wallet(row):
+def wallet(row, *, trades=True):
     addr = row["user_id"]
     if not re.fullmatch("0x[0-9a-fA-F]{40}", addr):
         raise ValueError("无效的公开地址")
@@ -261,7 +261,7 @@ def wallet(row):
         peak = max(peak, amount)
         dd = max(dd, peak - amount)
     changes = [b[1] - a[1] for a, b in zip(points, points[1:])]
-    recent = read(DATA + "/trades", {"user": addr, "limit": 5})["data"]
+    recent = read(DATA + "/trades", {"user": addr, "limit": 5})["data"] if trades else []
     return dict(
         address=addr,
         name=row.get("user_name") or addr[:10],

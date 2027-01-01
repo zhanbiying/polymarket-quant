@@ -52,10 +52,16 @@ def classifiers():
 
 
 def train(rows):
+    fit, report, _ = train_comparison(rows)
+    return fit, report
+
+
+def train_comparison(rows):
+    """Select the strict winner on the holdout. Keep both refits for isolated paper accounts."""
     samples = sorted((r for r in rows if r["label"] in (0, 1)), key=lambda r: r["end"])
     report = dict(n=len(samples), minimum=MIN_ROWS, using="盘口动量", scores={}, valid=0, reason="积累已结算样本")
     if len(samples) < MIN_ROWS:
-        return {}, report
+        return {}, report, {}
     cut = samples[3 * len(samples) // 4]["end"]
     valid = [r for r in samples if r["end"] >= cut]
     first = min(r["at"] for r in valid)
@@ -68,7 +74,7 @@ def train(rows):
         or min(sum(r["label"] == c for r in earlier) for c in (0, 1)) < 12
     ):
         report["reason"] = "等待独立时间段和双向样本"
-        return {}, report
+        return {}, report, {}
 
     def score(ps):
         return round(sum((p - r["label"]) ** 2 for p, r in zip(ps, valid)) / len(valid), 6)
@@ -84,11 +90,13 @@ def train(rows):
         scores[name] = float(score(ps))
     winner = min(scores, key=scores.get)
     # Fit on all confirmed observations only after a chronological comparison.
+    for candidate in candidates.values():
+        candidate.fit([r["x"] for r in samples], [int(r["label"]) for r in samples])
+    fit = {}
     if winner in candidates:
-        candidates[winner].fit([r["x"] for r in samples], [int(r["label"]) for r in samples])
         report.update(using=winner, reason="本次时间验证领先")
-        return {winner: candidates[winner]}, report
-    return {}, report
+        fit[winner] = candidates[winner]
+    return fit, report, candidates
 
 
 def predict(fit, x):

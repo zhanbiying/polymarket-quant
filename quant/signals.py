@@ -44,6 +44,7 @@ def quote(m, side, books, now, qty=SHARES):
         condition=m["condition"],
         title=m["title"],
         ts=book["ts"],
+        rate=m["rate"],
         side=m["sides"][side],
         token=token,
         end=m["end"],

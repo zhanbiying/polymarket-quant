@@ -42,6 +42,7 @@ def bid(m, i, b, now, old):
         side=m["sides"][i],
         id=m["id"],
         condition=m["condition"],
+        rate=m["rate"],
         end=m["end"],
         title=m["title"],
         price=price,

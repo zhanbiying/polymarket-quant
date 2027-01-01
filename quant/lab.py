@@ -16,6 +16,7 @@ def setup(db):
       cost DOUBLE PRECISION NOT NULL, closed BIGINT, pnl DOUBLE PRECISION, details TEXT NOT NULL,
       PRIMARY KEY(strategy,identity))""")
     db.execute("CREATE INDEX IF NOT EXISTS lab_closed ON lab_trades(strategy,closed)")
+    db.execute("CREATE INDEX IF NOT EXISTS lab_recent ON lab_trades(opened DESC)")
 
 
 def record(db, strategy, identity, now, cost, details, pnl=None):
@@ -25,6 +26,7 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
     result = db.execute(
         """INSERT INTO lab_trades(strategy,identity,opened,cost,closed,pnl,details)
         SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM snapshots WHERE name='paused' AND payload='true')
+        AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
         AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
         AND (SELECT count(*) FROM lab_trades WHERE strategy=? AND closed IS NULL)<10
         AND ? <= ? + (SELECT coalesce(sum(coalesce(pnl,-cost)),0) FROM lab_trades WHERE strategy=?)
@@ -38,6 +40,7 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
             pnl,
             json.dumps(details, allow_nan=False),
             "retired:" + strategy,
+            "rapid_paused" if strategy.startswith("trial_") else "paused",
             strategy,
             cost,
             ledger.INITIAL,
@@ -174,6 +177,7 @@ class Pairs:
                 self.markets = self.markets[:5]
             self.stream.watch(self.markets)
         books, err = self.stream.read()
+        db.pair_marks = books
         if err:
             self.reduced_until = now + 180
         edges = self.maker.update(db, self.markets, books, self.stream.drain(), now)
@@ -195,13 +199,21 @@ class Pairs:
 
 def resolve_singles(db):
     errors = []
-    for strategy in ("weather", "copy", "maker", "exclusive"):
+    from . import experiments
+
+    payments = {}
+    for strategy in ("weather", "copy", "maker", "exclusive", *experiments.ORDINARY.values(), *experiments.WEATHER):
         for identity, m, cost in pending(db, strategy):
             legs = m["legs"] if strategy == "exclusive" else [m]
             if max(l["end"] for l in legs) > time.time():
                 continue
             try:
-                values = [feed.payout(l) for l in legs]
+                values = []
+                for leg in legs:
+                    key = (leg.get("condition"), leg.get("token")) if leg.get("token") else (strategy, identity)
+                    if key not in payments:
+                        payments[key] = feed.payout(leg)
+                    values.append(payments[key])
                 if None not in values:
                     settle(db, strategy, identity, time.time(), m["qty"] * sum(values) - cost)
             except Exception as exc:
@@ -226,7 +238,14 @@ def start(db, stop):
 
     schedule(db, stop, "spread", venues.Spreads(), 15)
     schedule(db, stop, "venueClose", venues.close, 75)
-    from . import competition
+    from . import competition, experiments
+
+    schedule(db, stop, "trialClose", experiments.settle_fast, 10)
+    schedule(db, stop, "regularTrials", experiments.regular, 180)
 
     schedule(db, stop, "competition", competition.report, 120)
+    from . import valuation
+
+    schedule(db, stop, "balances", valuation.publish, 4)
+    schedule(db, stop, "markFeed", valuation.refresh, 6)
     return pairs

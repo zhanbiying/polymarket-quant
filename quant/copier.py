@@ -4,7 +4,7 @@ import math
 import re
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from . import feed, lab, signals
 from .rapid_stream import reason
 
@@ -71,25 +71,38 @@ def evaluate(w):
 
 
 def rank(db):
-    source = db.get("wallets", {})
-    if not source.get("rows") or time.time() - source["at"] > 3600:
+    # This wider universe is independent of the lightweight recent-trades widget.
+    month = feed.leaderboard(100)[:100]
+    candidates = {w["user_id"].lower(): w for w in month}
+    if not candidates:
         raise ValueError("钱包榜未更新")
     out, errors = [], []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        for f in [pool.submit(evaluate, w) for w in source["rows"][:10]]:
+
+    def load(row):
+        return evaluate(feed.wallet(row, trades=False))
+
+    def progress(n):
+        lab.publish(db, "ranking", target=len(candidates), checked=n, failedCount=len(errors))
+
+    progress(0)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for i, f in enumerate(as_completed([pool.submit(load, w) for w in candidates.values()]), 1):
             try:
                 out.append(f.result())
             except Exception as exc:
                 errors.append(reason(exc))
+            if i % 5 == 0 or i == len(candidates):
+                progress(i)
     if not out:
         raise RuntimeError("wallet history unavailable")
-    out.sort(key=lambda w: (w["eligible"], w["robust"]), reverse=True)
+    out.sort(key=lambda w: (w["eligible"], w["robust"], w["address"]), reverse=True)
     lab.publish(
         db,
         "leaders",
         rows=out,
         qualified=sum(w["eligible"] for w in out),
         failedCount=len(errors),
+        target=len(candidates),
         error=errors[0] if errors else None,
     )
 
@@ -160,10 +173,15 @@ def follow(db):
     fresh = 0 <= now - leaders.get("at", 0) < 2700 and not leaders.get("failed")
     trades = {}
     if fresh:
-        for w in leaders["rows"]:
-            if w["eligible"]:
-                a = w["address"]
-                trades[a] = feed.read(feed.DATA + "/trades", dict(user=a, limit=100))["data"]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            calls = {
+                w["address"]: pool.submit(feed.read, feed.DATA + "/trades", dict(user=w["address"], limit=100))
+                for w in leaders["rows"]
+                if w["eligible"]
+            }
+            trades = {a: f.result()["data"] for a, f in calls.items()}
+        if time.time() - leaders["at"] >= 2700 or db.get("lab:leaders", {}).get("at") != leaders["at"]:
+            return
     ideas = list(consensus(trades, leaders.get("at", now), int(time.time())))
     for c in ideas[:4]:
         attempt(db, c)

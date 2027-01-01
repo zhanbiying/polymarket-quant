@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from "vue";
+import { marked } from "./marks.js";
 import Studies from "./Studies.vue";
 import Rapid from "./Rapid.vue";
 import Icon from "./Icon.vue";
@@ -205,7 +206,7 @@ onUnmounted(() => {
         <a class="rapid-entry panel" href="#rapid" @click.prevent="go(5)"><Icon name="极速模拟" />极速模拟<span>7 个币种 · 5 / 15 分钟 · 独立模拟账户</span><Icon name="arrow" /></a>
         <section class="hero">
           <div class="balance">
-            <small>模拟账户权益 · 已结算</small
+            <small>普通严格账户权益 · 已结算</small
             ><strong>{{ usd(account.initial + account.pnl) }}</strong>
             <div class="metrics">
               <div>
@@ -216,6 +217,7 @@ onUnmounted(() => {
               </div>
               <div>
                 <small>累计净盈亏</small><em>{{ usd(account.pnl) }}</em>
+                <small>浮动 {{ usd(marked(data.labs?.balances, "normal", account.active, account.locked, data.now)) }}</small>
               </div>
             </div>
           </div>
@@ -573,7 +575,7 @@ onUnmounted(() => {
       <template v-if="page === 3">
         <section class="panel">
           <div class="head">
-            <h2>月度盈利榜 · 公开钱包</h2>
+            <h2>月度盈利榜 · 前 10 名最近成交</h2>
             <small>{{ time(data.wallets.at) }} 更新</small>
           </div>
           <p class="sub">

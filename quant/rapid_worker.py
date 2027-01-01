@@ -6,7 +6,7 @@ import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import feed, rapid, rapid_models, venues
+from . import feed, rapid, rapid_models, venues, experiments
 from .rapid_stream import Stream, reason
 from .store import Store
 
@@ -26,7 +26,7 @@ def directory(expected):
         try:
             market = rapid.discover(raw, expected)
             if market:
-                markets[market["slug"]] = dict(market,oracle=raw.get("resolutionSource"))
+                markets[market["slug"]] = dict(market, oracle=raw.get("resolutionSource"))
         except (ValueError, KeyError, TypeError):
             continue
     return markets
@@ -39,7 +39,7 @@ def candidate(m, books, x, now, trained):
     return dict(at=now, x=x, p=p, model=stats["using"], leg=leg, ts=[books[t]["ts"] for t in m["tokens"]])
 
 
-def confirm(m, idea, books, now, summary, fresh=None):
+def confirm(m, idea, books, now, summary, fresh=None, *, min_edge=rapid.MIN_EDGE):
     """One attempt per interval. A signal without a fill remains a labelled observation."""
     order = idea["leg"]
     if not order:
@@ -54,7 +54,7 @@ def confirm(m, idea, books, now, summary, fresh=None):
         return None, "预测失效"
     if not usable(m, books, now) or fresh["model"] != idea["model"]:
         return None, "行情或模型变更"
-    new = rapid.choose(m, books, now, fresh["p"])
+    new = rapid.choose(m, books, now, fresh["p"], min_edge)
     if not new or new["side"] != order["side"] or new["cost"] / new["qty"] > order["cost"] / order["qty"] + 1e-9:
         return None, "复核价格或优势变化"
     if new["cost"] > summary["capacity"]:
@@ -113,6 +113,7 @@ class Engine:
     def __init__(self, db, stream):
         self.db = db
         self.ledger = rapid.Journal(db)
+        self.trials = experiments.FastTrials(db, confirm)
         self.stream = stream
         self.markets = {}
         self.rest = {}
@@ -213,7 +214,7 @@ class Engine:
                 continue
 
             def accept(result, m=m):
-                fit, stats = result
+                fit, stats, refits = result
                 stats["verified"] = False
                 if fit:
                     rows = self.db.execute(
@@ -223,10 +224,13 @@ class Engine:
                         many=True,
                     )
                     stats["verified"] = forward_ok(rows)
-                self.fits[m] = result
+                self.fits[m] = fit, stats
                 self.trained[m] = int(time.time())
+                self.trials.models[m] = self.trained[m], refits
 
-            self.job("训练" + str(m), now, 600, lambda m=m: rapid_models.train(self.ledger.samples(m)), accept)
+            self.job(
+                "训练" + str(m), now, 600, lambda m=m: rapid_models.train_comparison(self.ledger.samples(m)), accept
+            )
 
     def quotes(self, now):
         live, err = self.stream.read()
@@ -323,8 +327,10 @@ class Engine:
                     "SELECT 1 FROM snapshots WHERE name IN ('paused','rapid_paused') AND payload='true'"
                 )
             )
+        self.trials.refresh(expected, self.paused)
         live = self.quotes(now)
         rows = []
+        marks = {}
         for slug, (coin, minutes, start) in expected.items():
             row = dict(slug=slug, coin=coin, minutes=minutes, end=start + minutes * 60, status="等待目录")
             rows.append(row)
@@ -346,14 +352,22 @@ class Engine:
                 continue
             up, down = [books[t] for t in m["tokens"]]
             row.update(source=source, up=up["asks"][0][0], down=down["asks"][0][0], stamp=min(up["ts"], down["ts"]))
+            marks.update({t: books[t] for t in m["tokens"]})
             venues.observe(m, books)
             self.observe(m, books, now, row)
+            if not self.paused:
+                try:
+                    self.trials.observe(m, books, now)
+                except Exception as exc:
+                    log.warning("Experiment skipped: %s", reason(exc))
+        self.db.stream_marks = marks
         if publish:
             self.db.put(
                 "rapid",
                 dict(
                     at=int(now),
                     mode="paper",
+                    trials=self.trials.snapshot(),
                     rows=rows,
                     errors=self.errors,
                     models={m: dict(stats, at=self.trained.get(m)) for m, (_, stats) in self.fits.items()},
@@ -400,9 +414,10 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     from . import lab
-    db=RapidStore()
+
+    db = RapidStore()
     engine = Engine(db, Stream())
-    pairs=lab.start(db,stop)
+    pairs = lab.start(db, stop)
     try:
         engine.run(stop)
     finally:

@@ -112,7 +112,7 @@ def baseline(x):
     return round(min(0.99, max(0.01, mid + min(0.12, max(-0.12, adjustment)))), 6)
 
 
-def choose(m, books, now, p):
+def choose(m, books, now, p, min_edge=MIN_EDGE):
     """Pay visible asks, account for fees, 10% level participation and buffer."""
     if m["rate"] is None:
         return None
@@ -128,9 +128,12 @@ def choose(m, books, now, p):
             if not leg or not 5 <= leg["cost"] <= 10:
                 continue
             edge = prob - leg["cost"] / qty
-            if edge >= MIN_EDGE and (not best or edge > best["edge"]):
+            if edge >= min_edge and (not best or edge > best["edge"]):
                 best = dict(
                     side=leg["side"],
+                    token=leg["token"],
+                    ts=leg["ts"],
+                    rate=m["rate"],
                     qty=qty,
                     cost=round(leg["cost"], 6),
                     price=leg["price"],

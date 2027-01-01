@@ -38,6 +38,10 @@ async function main() {
               await panel
                 .getByRole("button", { name: m + " 分钟", exact: true })
                 .click();
+              const trials = panel.locator(".experiments");
+              assert.equal(await trials.locator('table[aria-label="实验账户"] tbody tr').count(),3);
+              assert.ok((await trials.innerText()).includes("即时实验 · " + m + " 分钟"));
+              for(const key of ["盘口动量", "LightGBM", "CatBoost"]) assert.ok((await trials.innerText()).includes(key));
               const links = panel.locator(".grid").first().locator("tbody a");
               assert.equal(await links.count(), 7);
               assert.ok(

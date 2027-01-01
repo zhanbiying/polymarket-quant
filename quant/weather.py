@@ -233,10 +233,25 @@ def live(db):
                     edge=edge,
                 )
             )
-            if edge is not None and edge >= 0.08 and 20 * 3600 <= m["end"] - now <= 28 * 3600:
-                lab.record(
-                    db, "weather", m["station"] + m["date"], now, o["cost"], dict(o, prob=m["p"], fc=m["fc"])
-                )
+            if edge is not None and 20 * 3600 <= m["end"] - now <= 28 * 3600:
+                from .experiments import WEATHER
+
+                for key, threshold in {"weather": 0.08, **WEATHER}.items():
+                    if edge >= threshold:
+                        lab.record(
+                            db,
+                            key,
+                            m["station"] + m["date"],
+                            now,
+                            o["cost"],
+                            dict(
+                                o,
+                                prob=m["p"] if o["side"] == "Yes" else 1 - m["p"],
+                                fc=m["fc"],
+                                edge=edge,
+                                threshold=threshold,
+                            ),
+                        )
     lab.publish(
         db,
         "weather",

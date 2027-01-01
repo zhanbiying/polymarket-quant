@@ -1,4 +1,6 @@
 <script setup>
+import Trials from "./Trials.vue";
+import { marked } from "./marks.js";
 import { computed, ref } from "vue";
 const props = defineProps({ labs: Object, page: Number, now: Number });
 const selected = ref("");
@@ -76,8 +78,8 @@ const stamp = (n) =>
       <small>{{ stamp(labs.weather?.at) }}</small>
     </div>
     <p class="sub">
-      根据合约指定的机场，比较 GFS、ICON、ECMWF
-      的逐小时预报。独立观察账本，不计入普通模拟。
+      根据合约指定的机场，比较 GFS、ICON、ECMWF 的逐小时预报。按扣费后优势
+      4%、8%、12% 三档独立模拟，以下为 8% 对照组，全部结果见模拟账本。
     </p>
     <p class="warning" v-if="labs.weather?.error || labs.history?.error">
       数据源重试中 ·
@@ -138,7 +140,7 @@ const stamp = (n) =>
       <small>{{ stamp(labs.leaders?.at) }}</small>
     </div>
     <p class="sub">
-      公开月榜前 10 名，每人最多核对最近 500
+      公开月榜前 100 名，每人最多核对最近 500
       条已平仓记录。按事件合并，按剔除最大单次盈利后的净额排序，合格者优先。历史表现不能保证跟单收益。
     </p>
     <p
@@ -154,6 +156,10 @@ const stamp = (n) =>
       等待最新钱包记录 {{ labs.leaders?.error || labs.copy?.error || "" }} ·
       不追补过期信号
     </p>
+    <p class="sub" v-if="labs.ranking">
+      本轮已核对 {{ labs.ranking.checked }} / {{ labs.ranking.target }} 个钱包 ·
+      失败 {{ labs.ranking.failedCount }} 个
+    </p>
     <template v-if="labs.leaders?.rows">
       <p class="sub">
         入选 {{ labs.leaders.qualified }} / {{ labs.leaders.rows.length }} ·
@@ -161,7 +167,7 @@ const stamp = (n) =>
         {{ labs.copy?.n ?? "—" }} 笔 · 已结算 {{ labs.copy?.closed ?? "—" }} 笔
         · 净收益 {{ money(labs.copy?.pnl) }}
       </p>
-      <div class="grid">
+      <div class="grid" style="max-height: 520px">
         <table>
           <thead>
             <tr>
@@ -272,6 +278,18 @@ const stamp = (n) =>
     </div>
     <p v-else class="sub">等待时间匹配且深度足够的双边报价。</p>
   </section>
+  <Trials
+    v-if="page === 0 || page === 4"
+    :balances="labs.balances"
+    :trials="now - labs.regularTrials?.at < 360 ? labs.regularTrials?.rows : {}"
+    :now="now"
+    :statuses="
+      Object.fromEntries((review?.rows || []).map((r) => [r.key, r.status]))
+    "
+    :names="
+      Object.fromEntries((review?.rows || []).map((r) => [r.key, r.name]))
+    "
+  />
   <section class="panel study" v-if="page === 0 || page === 4">
     <div class="head">
       <h2>策略竞争与每日复盘</h2>
@@ -309,7 +327,8 @@ const stamp = (n) =>
             <tr>
               <th>策略</th>
               <th>状态</th>
-              <th>本轮权益</th>
+              <th>已结算权益</th>
+              <th>浮动盈亏</th>
               <th>可用余额</th>
               <th>待结算成本</th>
               <th>结算 / 天数</th>
@@ -328,6 +347,11 @@ const stamp = (n) =>
               <td>{{ r.status === "参评" ? i + 1 + ". " : "" }}{{ r.name }}</td>
               <td>{{ r.status }}</td>
               <td>{{ money(r.equity) }}</td>
+              <td>
+                {{
+                  money(marked(labs.balances, r.key, r.pending, r.locked, now))
+                }}
+              </td>
               <td>{{ money(r.cash) }}</td>
               <td>{{ money(r.locked) }}</td>
               <td>{{ r.n }} / {{ r.days }}</td>

@@ -1,0 +1,210 @@
+"""Forward-only simulations. No permission to promote a strict strategy."""
+
+from collections import Counter
+import json
+import logging
+import time
+
+from . import feed, lab, model, rapid, rapid_models, signals
+from .rapid_stream import reason
+
+log = logging.getLogger(__name__)
+MODELS = {"momentum": "盘口动量", "lgb": "LightGBM", "cat": "CatBoost"}
+FAST = {f"trial_{k}_{m}": f"{name} · {m} 分钟" for m in rapid.MINUTES for k, name in MODELS.items()}
+WEATHER = {"wx04": 0.04, "wx12": 0.12}
+ORDINARY = {"天气": "prob_weather", "经济": "prob_economy"}
+NAMES = {
+    **FAST,
+    "wx04": "气象 · 4%",
+    "wx12": "气象 · 12%",
+    "prob_weather": "普通实验 · 天气",
+    "prob_economy": "普通实验 · 经济",
+}
+EDGE = 0.01
+
+
+class FastTrials:
+    """Recheck a new idea on changed books, with at most one fill per model and slug."""
+
+    def __init__(self, db, confirm):
+        self.db = db
+        self.confirm = confirm
+        self.models = {}
+        self.history = {}
+        self.ideas = {}
+        self.filled = set()
+        self.due = {}
+        self.counts = {key: Counter() for key in FAST}
+        self.last = {}
+        self.active = set()
+
+    def refresh(self, expected, paused):
+        active = set(expected)
+        if active != self.active:
+            self.history = {s: v for s, v in self.history.items() if s in active}
+            self.due = {s: v for s, v in self.due.items() if s[0] in active}
+            self.ideas = {s: v for s, v in self.ideas.items() if s[0] in active}
+            self.filled = {
+                (slug, key)
+                for key, slug in self.db.execute(
+                    "SELECT strategy,identity FROM lab_trades WHERE closed IS NULL", many=True
+                )
+                if key in FAST and slug in active
+            }
+            self.active = active
+        if paused:
+            self.ideas.clear()
+            self.history.clear()
+
+    def observe(self, m, books, now):
+        slug, minutes = m["slug"], m["minutes"]
+        if now >= m["end"] - 20:
+            return
+        x = rapid.features(m, books, now, self.history.setdefault(slug, []))
+        if x is None:
+            return
+        trained, models = self.models.get(minutes, (0, {}))
+        for code, name in MODELS.items():
+            key = f"trial_{code}_{minutes}"
+            identity = slug, key
+            if identity in self.filled or now < self.due.get(identity, 0):
+                continue
+            generation = 0 if code == "momentum" else trained
+            if code != "momentum" and (name not in models or not 0 <= now - trained < 1200):
+                self.last[key] = "等待有效训练"
+                self.ideas.pop(identity, None)
+                continue
+            old = self.ideas.get(identity)
+            stamps = [books[t]["ts"] for t in m["tokens"]]
+            if old and (now - old["at"] > 12 or generation != old["generation"]):
+                self.ideas.pop(identity)
+                old = None
+            if old and (now - old["at"] < 1 or any(t <= v for t, v in zip(stamps, old["ts"]))):
+                continue
+            p = rapid_models.predict({name: models[name]} if code != "momentum" else {}, x)
+            if not old:
+                self.counts[key]["evaluated"] += 1
+                leg = rapid.choose(m, books, now, p, EDGE)
+                if not leg:
+                    self.due[identity] = now + 10
+                    self.last[key] = "优势或深度不足"
+                    continue
+                self.ideas[identity] = dict(at=now, p=p, model=name, leg=leg, ts=stamps, generation=generation)
+                self.last[key] = "等待双边新报价"
+                continue
+            self.ideas.pop(identity)
+            self.due[identity] = now + 10
+            checked = time.time()
+            order, status = self.confirm(
+                m, old, books, checked, dict(block="", capacity=10), dict(at=now, model=name, p=p), min_edge=EDGE
+            )
+            self.last[key] = status
+            if not order:
+                self.counts[key]["rejected"] += 1
+                continue
+            details = dict(
+                order,
+                slug=slug,
+                id=m["id"],
+                title=m["title"],
+                condition=m["condition"],
+                tokens=m["tokens"],
+                end=m["end"],
+                coin=m["coin"],
+                minutes=minutes,
+                model=name,
+                prob=p if order["side"] == "Up" else 1 - p,
+                trained=generation,
+                first=old["at"],
+            )
+            if lab.record(self.db, key, slug, checked, order["cost"], details):
+                self.filled.add(identity)
+                self.counts[key]["filled"] += 1
+            else:
+                self.last[key] = "暂停、重复或达到上限"
+
+    def snapshot(self):
+        return {k: dict(c, status=self.last.get(k, "积累盘口")) for k, c in self.counts.items()}
+
+
+def settle_fast(db):
+    """Reuse the identity-checked result, with a direct fallback for missing observations."""
+    rows = db.execute(
+        """SELECT t.strategy,t.identity,t.cost,t.details,r.payload
+        FROM lab_trades t LEFT JOIN rapid_rounds r ON r.slug=t.identity AND r.closed IS NOT NULL
+        WHERE t.closed IS NULL AND substr(t.strategy,1,6)='trial_' ORDER BY t.opened""",
+        many=True,
+    )
+    errors = []
+    fetched = {}
+    for key, slug, cost, data, closed in rows:
+        leg = json.loads(data)
+        now = time.time()
+        if now < leg["end"]:
+            continue
+        try:
+            if closed:
+                result = json.loads(closed)
+                if any(leg[k] != result.get(k) for k in ("id", "condition", "tokens", "slug", "end")):
+                    raise ValueError("wrong resolution identity")
+                up = result["label"]
+            else:
+                if now - leg["end"] < 60:
+                    continue
+                if slug not in fetched:
+                    fetched[slug] = feed.read(feed.GAMMA + "/markets/" + str(int(leg["id"])))
+                up = rapid.label(leg, fetched[slug])
+            if up in (0, 0.5, 1):
+                value = up if leg["side"] == "Up" else 1 - up
+                lab.settle(db, key, slug, time.time(), leg["qty"] * value - cost)
+        except Exception as exc:
+            errors.append(reason(exc))
+    lab.publish(db, "trialClose", error=errors[0] if errors else None)
+
+
+def regular(db):
+    """Evaluate each category on its own ledger without bypassing V3 validation."""
+    errors = []
+    checks = {}
+    for group, key in ORDINARY.items():
+        try:
+            stats = checks[key] = dict(status="等待有效训练", evaluated=0, filled=0)
+            mfit = db.get("model:" + group, {})
+            now = time.time()
+            if mfit.get("version") != 2 or "slope" not in mfit or not 0 <= now - mfit.get("updated", 0) < 86400:
+                continue
+            stats.update(status="等待符合期限的市场")
+            rows = feed.page(group=group, start=int(now + 72000), end=int(now + 100800), limit=40)[0]
+            rows = [m for m in rows if m["sides"] == ["Yes", "No"]]
+            if rows:
+                stats.update(status="等待新报价")
+            books = feed.books(rows) if rows else {}
+            for m in rows:
+                now = time.time()
+                if not 72000 <= m["end"] - now <= 100800 or now - mfit["updated"] >= 86400:
+                    continue
+                y, n = (books.get(t) for t in m["tokens"])
+                if not y or not n or not y["bids"] or not y["asks"] or abs(y["ts"] - n["ts"]) > 3:
+                    continue
+                if not -1 <= now - y["ts"] <= 6 or not -1 <= now - n["ts"] <= 6:
+                    continue
+                if not all(b["asks"] and b["bids"] and 0 < b["bids"][0][0] < b["asks"][0][0] < 1 for b in (y, n)):
+                    continue
+                stats["evaluated"] += 1
+                if not stats["filled"]:
+                    stats.update(status="优势或深度不足")
+                mid = (y["bids"][0][0] + y["asks"][0][0]) / 2
+                p = model.predict(mfit, mid)
+                for i, prob in enumerate((p, 1 - p)):
+                    leg = signals.quote(m, i, books, now, 5)
+                    if leg and prob - leg["cost"] / 5 >= 0.02:
+                        placed = lab.record(
+                            db, key, m["event"], now, leg["cost"], dict(leg, prob=prob, trained=mfit["updated"])
+                        )
+                        stats["filled"] += int(placed)
+                        stats.update(status="本批有成交" if stats["filled"] else "暂停、重复或达到上限")
+                        break
+        except Exception as exc:
+            checks[key] = dict(status="数据源重试中")
+            errors.append(reason(exc))
+    lab.publish(db, "regularTrials", rows=checks, error=errors[0] if errors else None)

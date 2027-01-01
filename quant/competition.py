@@ -5,7 +5,7 @@ import json
 import math
 import statistics
 import time
-from . import lab, ledger, signals
+from . import lab, ledger, signals, experiments
 
 DAY = 86400
 OFFSET = 8 * 3600
@@ -16,10 +16,11 @@ NAMES = {
     "fast15": "极速 · 15 分钟",
     "pair": "实时双边合并",
     "exclusive": "互斥合约",
-    "weather": "气象预报",
+    "weather": "气象 · 8%",
     "copy": "钱包跟单",
     "maker": "Bands 做市",
     "spread": "跨平台价差",
+    **experiments.NAMES,
 }
 
 
@@ -126,6 +127,7 @@ def report(db, now=None):
             )
         history.append(dict(day=day, rows=rows))
     board = []
+    balances = db.get("lab:balances", {})
     for key, name in NAMES.items():
         s = stats(closed[key])
         status, why = decision(s)
@@ -138,12 +140,22 @@ def report(db, now=None):
         prior = db.get(memo, {}) if retired else {}
         if retired:
             status = "淘汰"
+        valuation = balances.get("rows", {}).get(key, {})
+        floating = 0 if not pending[key] else None
+        if (
+            pending[key]
+            and 0 <= now - balances.get("atQuotes", 0) <= 15
+            and valuation.get("pending") == pending[key]
+            and abs(valuation.get("locked", -1) - locked[key]) < 0.00001
+        ):
+            floating = valuation.get("floating")
         board.append(
             dict(
                 key=key,
                 name=name,
                 pending=pending[key],
                 initial=ledger.INITIAL,
+                floating=floating,
                 equity=round(ledger.INITIAL + realized[key], 6),
                 locked=round(locked[key], 6),
                 cash=round(ledger.INITIAL + realized[key] - locked[key], 6),
@@ -163,6 +175,7 @@ def report(db, now=None):
         db,
         "competition",
         rows=board,
+        valuedAt=balances.get("atQuotes"),
         started=started,
         initial=ledger.INITIAL,
         history=history,

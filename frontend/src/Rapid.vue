@@ -1,4 +1,6 @@
 <script setup>
+import Trials from "./Trials.vue";
+import { marked } from "./marks.js";
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import Icon from "./Icon.vue";
 const data = ref(null),
@@ -145,7 +147,7 @@ onUnmounted(() => {
       </div>
       <section class="summary">
         <div>
-          <small>极速账户权益 · 已结算</small
+          <small>极速严格账户权益 · 已结算</small
           ><strong>{{ usd(account.initial + account.pnl) }}</strong
           ><small>独立本金 {{ usd(account.initial) }}</small>
         </div>
@@ -155,7 +157,20 @@ onUnmounted(() => {
         </div>
         <div>
           <small>累计净盈亏</small><em>{{ usd(account.pnl) }}</em
-          ><small>今日 {{ usd(account.day) }}</small>
+          ><small
+            >今日 {{ usd(account.day) }} · 浮动
+            {{
+              usd(
+                marked(
+                  data.balances,
+                  "rapid",
+                  account.active,
+                  account.locked,
+                  now,
+                ),
+              )
+            }}</small
+          >
         </div>
         <div>
           <small>成交胜率</small
@@ -265,6 +280,14 @@ onUnmounted(() => {
           秒核对到期结果，官方确认后入账。最近核对 {{ clock(snap.reviewed) }}。
         </p>
       </section>
+      <Trials
+        :balances="data.balances"
+        :period="period"
+        :trials="expired ? {} : snap.trials"
+        :now="now"
+        :statuses="data.experimentStatus"
+        :paused="data.global_paused || data.paused"
+      />
       <section class="panel" v-if="model">
         <div class="head">
           <h2>{{ period }} 分钟模型验证</h2>
@@ -285,13 +308,14 @@ onUnmounted(() => {
           </div>
         </div>
         <p class="sub">
-          Brier
-          误差越低越好。{{ model.verified ? "通过前瞻验证" : "仅观察，未通过前瞻验证禁止开仓" }}。预测概率不代表实际收益。
+          Brier 误差越低越好。{{
+            model.verified ? "通过前瞻验证" : "仅观察，未通过前瞻验证禁止开仓"
+          }}。预测概率不代表实际收益。
         </p>
       </section>
       <section class="panel">
         <div class="head">
-          <h2>模拟成交</h2>
+          <h2>极速严格账户 · 模拟成交</h2>
           <small>持仓和最近 50 笔结算</small>
         </div>
         <div class="grid" v-if="account.orders.length">
