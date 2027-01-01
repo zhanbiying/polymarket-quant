@@ -68,7 +68,7 @@ docker compose logs --tail 40 web rapid
 
 - 参考 [Polymarket 开源 Bands 策略](https://github.com/Polymarket/poly-market-maker/blob/main/docs/strategies/bands.md) 独立实现报价逻辑。按中点两侧互补买单模拟，目标边距为一个最小变价单位与 0.012 美元中的较大值，允许半倍至两倍。每侧 5 份，最多挂 12 秒，断线撤销。仅挂满一秒后，观察到至少 50 份的卖出成交严格穿过报价才按挂价计入，额外扣每份 0.001 美元，不计返佣。每个结果最多成交一次，单边库存也持有至正式结算。模拟不重建真实排队、部分成交和撤单延迟。
 - 在热门订阅中寻找同一负风险组、同到期、不同具名结果的两份 No，先后两次核验价格和深度，含费差额每组至少 0.01 美元。每事件一次，按两个官方结果分别结算。V4 独立比较，不与 V3 叠加。推送异常时将热门订阅从最多 18 个暂降至 5 个，三分钟后尝试恢复。
-- 使用 [Kalshi 只读盘口](https://docs.kalshi.com/api-reference/market/get-market-orderbook) 对照 Polymarket 的 BTC 和 ETH 15 分钟合约。核验起止时间与结算条款，按相反方向买入，以对侧最高买价的补价估算 Kalshi 卖价。按[公开费用表](https://kalshi.com/docs/kalshi-fee-schedule.pdf)的一般费率估计 0.07 × 份数 × 价格 × (1 − 价格)，向上取整到美分，每侧另留每份 0.001 美元缓冲。Kalshi 无盘口时间戳时限制单次请求 3 秒内，不能排除源端延迟。连续两次间隔 1～35 秒核价，每组剩余至少 0.05 美元才记录。两地使用 Chainlink 与 CF Benchmarks，可能双亏，分别取最终结果。价差实验假设双边可成交，未计跨平台资金和执行限制。
+- 使用 [Kalshi 只读盘口](https://docs.kalshi.com/api-reference/market/get-market-orderbook) 对照 Polymarket 的 BTC、ETH、SOL、XRP、DOGE、BNB、HYPE 15 分钟合约。最多并行查询 3 个币种，逐币显示覆盖情况、采样时间、指数和双亏风险，一地异常不阻塞其他币种的判定与结算。核验起止时间与结算条款，按相反方向买入，以对侧最高买价的补价估算 Kalshi 卖价。按[公开费用表](https://kalshi.com/docs/kalshi-fee-schedule.pdf)的一般费率估计 0.07 × 份数 × 价格 × (1 − 价格)，向上取整到美分，每侧另留每份 0.001 美元缓冲。Kalshi 无盘口时间戳时限制单次请求 3 秒内，不能排除源端延迟。连续两次间隔 1～35 秒核价，每组剩余至少 0.05 美元才记录。两地使用 Chainlink 与 CF Benchmarks，可能双亏，分别取最终结果。价差实验假设双边可成交，未计跨平台资金和执行限制。
 
 ### 策略竞争、每日复盘与自动淘汰
 

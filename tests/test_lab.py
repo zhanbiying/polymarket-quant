@@ -251,6 +251,46 @@ class LabTests(unittest.TestCase):
                 venues.result(q, dict(k, status="finalized", settlement_value_dollars="1")), -q["cost"]
             )
 
+    def test_multivenue_isolation_and_freshness(self):
+        from quant import venues
+
+        s = venues.Spreads()
+        m = dict(
+            market(),
+            coin="SOL",
+            minutes=15,
+            start=NOW - 1,
+            end=NOW + 899,
+            oracle="https://data.chain.link/streams/sol-usd-twap-60s-streams",
+        )
+        k = dict(
+            ticker="KXSOL15M-123",
+            open_time=feed.iso(m["start"]),
+            close_time=feed.iso(m["end"]),
+            status="active",
+            strike_type="greater_or_equal",
+            rules_primary="sixty seconds at least SOLUSDRTI",
+        )
+        self.assertFalse(venues.matches(m, dict(k, rules_primary="sixty seconds at least XSOLUSDRTI")))
+        self.assertEqual(len(venues.COINS), 7)
+        s.contracts["SOL"] = k
+
+        def answer(url, params):
+            if url == venues.URL:
+                raise TimeoutError()
+            return {"orderbook_fp": {"yes_dollars": [["0.63", "200"]]}}
+
+        with patch.dict(venues.tape, {}, clear=True), patch.object(feed, "read", side_effect=answer):
+            for t in [NOW, NOW + 2, NOW + 3]:
+                venues.observe(m, quotes([m], NOW if t < NOW + 3 else t))
+                venues.tape["BTC"] = (dict(m, coin="BTC"), quotes([m], t))
+                with patch("quant.venues.time.time", return_value=t):
+                    s(self.db)
+                snap = self.db.get("lab:spread")
+                self.assertEqual(len(snap["coverage"]), 7)
+                self.assertEqual(snap["rows"][0]["coin"], "SOL")
+                self.assertEqual(snap["n"], int(t == NOW + 3))
+
     def test_daily_competition_and_exit(self):
         from quant import competition as review, rapid
 

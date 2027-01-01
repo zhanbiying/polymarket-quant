@@ -348,10 +348,16 @@ const stamp = (n) =>
       {{ labs.exclusive?.comparisons ?? 0 }} 对，最佳扣费差额
       {{ money(labs.exclusive?.best) }}。
     </p>
-    <h3>Polymarket × Kalshi · 15 分钟</h3>
+    <h3>Polymarket × Kalshi · 7 币种 / 15 分钟</h3>
     <p class="sub">
       {{ stamp(labs.spread?.at) }} ·
-      两地结算价格源不同，可能同时亏损。仅在双方最终结算后计入收益。
+      两地结算价格源不同，可能同时亏损。每组价差达到 $0.05
+      后复核，双方确认结算后计入收益。
+    </p>
+    <p class="sub" v-if="labs.spread?.coverage && now - labs.spread.at < 40">
+      <span v-for="(status, coin) in labs.spread.coverage" :key="coin"
+        >{{ coin }} · {{ status }}　</span
+      >
     </p>
     <p
       class="warning"
@@ -375,14 +381,21 @@ const stamp = (n) =>
             <th>Polymarket</th>
             <th>Kalshi</th>
             <th>扣费后每组价差</th>
+            <th>双亏损失 / 5 组</th>
+            <th>采样时间</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in labs.spread.rows" :key="r.coin">
+          <tr
+            v-for="r in labs.spread.rows.filter((r) => now - r.at < 40)"
+            :key="r.coin"
+          >
             <td>{{ r.coin }} · {{ stamp(r.end) }}</td>
             <td>{{ r.side === "no" ? "Up" : "Down" }} {{ money(r.poly) }}</td>
-            <td>{{ r.side }} {{ money(r.ask) }}</td>
+            <td>{{ r.source }} · {{ r.side }} {{ money(r.ask) }}</td>
             <td>{{ money(r.gap) }}</td>
+            <td>{{ money(r.risk) }}</td>
+            <td>{{ stamp(r.at) }}</td>
           </tr>
         </tbody>
       </table>
