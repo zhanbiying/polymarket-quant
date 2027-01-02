@@ -4,7 +4,7 @@ import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from statistics import NormalDist
-from . import feed, lab, rapid, signals
+from . import feed, lab, rapid, signals, trial_risk
 from .rapid_stream import reason
 
 URL = "https://data-api.binance.vision/api/v3/klines"
@@ -141,10 +141,14 @@ class Fair:
                         and prev["token"] == best["token"]
                         and best["cost"] <= prev["cost"]
                     ):
-                        ok = lab.record(db, "fair" + str(m["minutes"]), slug, now, best["cost"], best)
-                        if ok:
-                            self.done.add(slug)
-                        state = "模拟成交" if ok else "重复或受限"
+                        key = "fair" + str(m["minutes"])
+                        prob = row["p"] if best["side"] == "Up" else 1-row["p"]
+                        state = trial_risk.check(db, key, m, db.stream_marks, now, best, prob)
+                        if not state:
+                            ok = lab.record(db, key, slug, now, best["cost"], best)
+                            if ok:
+                                self.done.add(slug)
+                            state = "模拟成交" if ok else "重复或受限"
                     else:
                         current[slug] = (now, best)
             rows.append(dict(display, status=state))

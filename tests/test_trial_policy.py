@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_experiments import MockModel
+from test_experiments import pair, validated_fits
 from test_rapid import DONE, M, T, book, row
 
 from quant import experiments, lab, learning, rapid, trial_policy
@@ -86,9 +86,9 @@ class TestForwardTrials(unittest.TestCase):
 
     def restart(self, cat=0.82):
         self.fast = experiments.FastTrials(self.db, confirm)
-        self.fast.models[5] = T, {"LightGBM": MockModel(0.76), "CatBoost": MockModel(cat)}
+        self.fast.models[5] = T, {"LightGBM": pair(0.76), "CatBoost": pair(cat)}
         self.fast.refresh([M["slug"]], False)
-        self.fast.review(history())
+        validated_fits(self.fast, history())
 
     def tick(self, *delays):
         for delay in delays:
@@ -188,7 +188,7 @@ class TestForwardTrials(unittest.TestCase):
         self.assertNotIn("cash", cols)
 
     def test_rejected_signal_preserved_and_no_money_debited(self):
-        self.fast.models[5] = T, {"LightGBM": MockModel(0.54)}
+        self.fast.models[5] = T, {"LightGBM": pair(0.54)}
         self.tick(36, 38)
         self.assertEqual(self.fast.snapshot()[LGB]["filtered"], 1)
         self.assertEqual(lab.summary(self.db, LGB)["cash"], 10000)

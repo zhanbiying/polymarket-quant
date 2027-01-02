@@ -2,6 +2,7 @@ import unittest, tempfile
 from unittest.mock import patch
 from quant import fair, lab, feed
 from quant.store import Store
+from test_experiments import validated
 from test_rapid import M, T, book
 
 CUT = T + 120
@@ -38,6 +39,7 @@ class FairTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(feed, "read", return_value=bars()):
             db = Store(tmp + "/db")
             lab.setup(db)
+            validated(db, CUT)
             engine = fair.Fair()
             db.stream_markets = {"btc": dict(M, oracle="https://data.chain.link/streams/btc-usd-twap-60s-streams")}
             for n in (1, 3, 5, 7, 9, 11):

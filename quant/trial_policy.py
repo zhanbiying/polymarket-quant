@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from itertools import combinations
 
-from . import learning
+from . import directional, learning, trial_risk
 
 EDGE = 0.01
 WINDOWS = ("首分钟", "第 2 分钟", "第 3 分钟起")
@@ -34,7 +34,10 @@ def setup(db):
         cost DOUBLE PRECISION NOT NULL, qty INTEGER NOT NULL,
         PRIMARY KEY(strategy,slug,phase))""")
     db.execute("CREATE INDEX IF NOT EXISTS probe_time ON rapid_probes(opened)")
+    db.execute("CREATE INDEX IF NOT EXISTS probe_slug ON rapid_probes(slug)")
     learning.setup(db)
+    directional.setup(db)
+    trial_risk.setup(db)
 
 
 def save(db, key, at, m, order, decision):
@@ -130,6 +133,7 @@ class Policy:
         self.linked = defaultdict(set)
         self.errors = defaultdict(lambda: [0, 0.0, 0.0, set()])
         self.legacy = 0
+        self.risk = None
         self.executed = {}
 
     def add(self, key, slug, end, opened, phase, regime, side, raw, win, qty, cost, candidate=None):
@@ -146,11 +150,11 @@ class Policy:
         elif abs(candidate - raw) > 1e-6:
             # Check the adjustment recorded before resolution, even if the
             # calibration was in shadow mode or the order was filtered.
-            scores = self.errors[key]
-            scores[0] += 1
-            scores[1] += (raw - win) ** 2
-            scores[2] += (candidate - win) ** 2
-            scores[3].add(end)
+            for scores in (self.errors[key], self.errors[key, side]):
+                scores[0] += 1
+                scores[1] += (raw - win) ** 2
+                scores[2] += (candidate - win) ** 2
+                scores[3].add(end)
         # Count one direction per market for overlap and market-specific gates.
         by_model = self.first.setdefault(slug, {})
         if key not in by_model or opened < by_model[key][0]:
@@ -176,8 +180,8 @@ class Policy:
         self.first.clear()
         return self
 
-    def enabled(self, key):
-        n, before, after, ends = self.errors[key]
+    def enabled(self, key, side):
+        n, before, after, ends = self.errors[key, side]
         return n >= MIN_N and len(ends) >= MIN_ENDS and after < before
 
     def decide(self, key, phase, side, raw):
@@ -185,7 +189,7 @@ class Policy:
         # Shrink the observed residual towards zero with 40 neutral observations.
         shift = (group.hits - group.prob) / (group.n + 40) if group.ready() else 0
         p = min(1.0, max(0.0, raw + max(-0.15, min(0.15, shift))))
-        active = group.ready() and self.enabled(key)
+        active = group.ready() and self.enabled(key, side)
         timing = self.stats[key, ("time", phase, side)].penalty()
         context = self.stats[key, ("market", self.regime, side)].penalty() if self.ratio is not None else 0
         return dict(
@@ -215,7 +219,8 @@ class Policy:
                 executed=self.executed.get(key, dict(n=0, wins=0, pnl=0)),
                 checks=n,
                 periods=len(ends),
-                enabled=self.enabled(key),
+                enabled=any(self.enabled(key, side) for side in directional.SIDES),
+                calibratedSides=[s for s in directional.SIDES if self.enabled(key, s)],
                 before=round(before / n, 6) if n else None,
                 after=round(after / n, 6) if n else None,
             )
@@ -226,6 +231,7 @@ class Policy:
             rows=rows,
             pairs=list(self.pairs.values()),
             legacy=self.legacy,
+            risk=self.risk,
         )
 
 
@@ -319,4 +325,5 @@ def load(db, at, keys):
         e["pnl"] += qty * win - cost
     for e in policy.executed.values():
         e["pnl"] = round(e["pnl"], 6)
+    policy.risk = trial_risk.review(db, at, policy.regime)
     return policy.finish()

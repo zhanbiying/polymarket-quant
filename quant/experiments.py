@@ -5,7 +5,7 @@ import logging
 import time
 from collections import Counter
 
-from . import feed, lab, model, rapid, rapid_models, signals, spot_lead, trial_policy
+from . import directional, feed, lab, model, rapid, signals, spot_lead, trial_policy, trial_risk
 from .rapid_stream import reason
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,8 @@ class FastTrials:
         self.db = db
         self.confirm = confirm
         self.models = {}
+        self.validation = {}
+        self.sampled = set()
         self.history = {}
         self.ideas = {}
         self.filled = {}
@@ -71,6 +73,7 @@ class FastTrials:
                         many=True,
                     )
                 )
+            self.sampled = {pair for pair in self.sampled if pair[0] in active}
             self.active = active
         if paused:
             self.ideas.clear()
@@ -78,8 +81,9 @@ class FastTrials:
 
     def review(self, policy):
         self.policy = policy
+        self.db.trial_risk = policy.risk
         self.ideas.clear()  # both quotes must be judged by the same policy
-        self.db.put("lab:trialReview", dict(policy.report(FAST), trials=self.snapshot()))
+        self.db.put("lab:trialReview", dict(policy.report(FAST), trials=self.snapshot(), training=self.validation))
 
     def observe(self, m, books, now):
         slug, minutes = m["slug"], m["minutes"]
@@ -88,12 +92,19 @@ class FastTrials:
         x = rapid.features(m, books, now, self.history.setdefault(slug, []))
         if x is None:
             return
+        minute = int(now - m["start"]) // 60
+        vectors = directional.features(m, books, x)
+        if (slug, minute) not in self.sampled and now < m["end"] - 20:
+            directional.sample(self.db, m, now, vectors)
+            self.sampled.add((slug, minute))
         if self.policy is None:
             self.review(trial_policy.load(self.db, int(now), FAST))
         if not 0 <= now - self.policy.at <= trial_policy.MAX_AGE:
             self.ideas.clear()
             for code in MODELS:
                 self.last[f"trial_{code}_{minutes}"] = "等待更新复盘"
+            return
+        if now >= m["end"] - 20:
             return
         phase = trial_policy.window(now - m["start"])
         trained, models = self.models.get(minutes, (0, {}))
@@ -105,17 +116,23 @@ class FastTrials:
                 continue
             generation = 0 if code == "momentum" else trained
             if code != "momentum" and (name not in models or not 0 <= now - trained < 1200):
-                self.last[key] = "等待有效训练"
+                self.last[key] = "等待有效训练" if name in models else "积累分时样本"
+                if self.validation.get(minutes, {}).get("failed"):
+                    self.last[key] = "分时训练暂不可用"
                 self.ideas.pop(identity, None)
                 continue
             old = self.ideas.get(identity)
             stamps = [books[t]["ts"] for t in m["tokens"]]
-            if old and (now - old["at"] > 12 or generation != old["generation"] or old["phase"] != phase):
+            if old and (now - old["at"] > 12 or generation != old["generation"] or old["minute"] != minute):
                 self.ideas.pop(identity)
                 old = None
             if old and (now - old["at"] < 1 or any(t <= v for t, v in zip(stamps, old["ts"]))):
                 continue
-            p = rapid_models.predict({name: models[name]} if code != "momentum" else {}, x)
+            if code == "momentum":
+                up = rapid.baseline(x)
+                p = (up, 1 - up)
+            else:
+                p = directional.probabilities(models[name], vectors)
             if not old:
                 self.counts[key]["evaluated"] += 1
                 leg = rapid.choose(m, books, now, p, EDGE)
@@ -124,7 +141,7 @@ class FastTrials:
                     self.last[key] = "优势或深度不足"
                     continue
                 self.ideas[identity] = dict(
-                    at=now, p=p, model=name, leg=leg, ts=stamps, generation=generation, phase=phase
+                    at=now, p=p, model=name, leg=leg, ts=stamps, generation=generation, minute=minute
                 )
                 self.last[key] = "等待双边新报价"
                 continue
@@ -141,14 +158,14 @@ class FastTrials:
                 min_edge=EDGE,
             )
             self.last[key] = status
-            if (not order or checked >= m["end"] - 20 or trial_policy.window(checked - m["start"]) != phase
+            if (not order or checked >= m["end"] - 20 or int(checked - m["start"]) // 60 != minute
                     or checked - self.policy.at > trial_policy.MAX_AGE or (generation and checked - generation >= 1200)):
                 self.counts[key]["rejected"] += 1
                 self.last[key] = status if not order else "入场复核已过期"
                 continue
-            up = order["side"] == "Up"
-            first = self.policy.decide(key, phase, order["side"], old["p"] if up else 1 - old["p"])
-            decision = self.policy.decide(key, phase, order["side"], p if up else 1 - p)
+            idx = order["side"] == "Down"
+            first = self.policy.decide(key, phase, order["side"], old["p"][idx])
+            decision = self.policy.decide(key, phase, order["side"], p[idx])
             self.last_check[key] = dict(decision, side=order["side"], coin=m["coin"], checked=int(checked))
             # Preserve the raw counterfactual even after an earlier fill, rejection or duplicate.
             if not trial_policy.save(self.db, key, checked, m, order, decision):
@@ -169,6 +186,20 @@ class FastTrials:
                 else:
                     blocked = "当前行情下表现偏弱"
                 self.last[key] = blocked
+                self.counts[key]["filtered"] += 1
+                continue
+            if first_edge * old["leg"]["qty"] < trial_risk.MIN_EV:
+                self.last[key] = "首次报价预期收益不足"
+                self.counts[key]["filtered"] += 1
+                continue
+            scores = self.validation.get(minutes, {}).get("scores", {}).get(name, {})
+            passed = scores.get(order["side"], {}).get(str(minute), {}).get("passed", False)
+            reason = trial_risk.check(
+                self.db, key, m, books, checked, order, decision["adjusted"],
+                qualified=code == "momentum" or passed,
+            )
+            if reason:
+                self.last[key] = reason
                 self.counts[key]["filtered"] += 1
                 continue
             details = dict(
@@ -202,7 +233,7 @@ class FastTrials:
                 at - now > 2
                 or at - order["first"] > 12
                 or at >= m["end"] - 20
-                or trial_policy.window(at - m["start"]) != phase
+                or int(at - m["start"]) // 60 != minute
                 or at - self.policy.at > trial_policy.MAX_AGE
                 or (order["trained"] and at - order["trained"] >= 1200)
                 or any(not -1 <= at - books[t]["ts"] <= 6 for t in m["tokens"])

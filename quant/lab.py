@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 
-from . import feed, ledger, signals
+from . import feed, ledger, signals, trial_risk
 from .rapid_stream import Stream, reason
 
 log = logging.getLogger(__name__)
@@ -24,13 +24,22 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
     # A single worker owns each strategy. Refuse duplicates across retries/restarts.
     if not 0 < cost <= 10 or (pnl is not None and not -cost <= pnl <= 1e4):
         return False
+    # Recheck actual losses and outstanding exposure in the insert itself.
+    # Several coins can confirm in the same tick, well before the next review.
+    risk = ""
+    args = ()
+    if strategy in trial_risk.KEYS:
+        risk = """AND ? <= ? + (SELECT coalesce(sum(coalesce(pnl,-cost)),0)
+                  FROM lab_trades WHERE strategy=? AND (closed IS NULL OR closed>=?))"""
+        args = (cost, trial_risk.LIMIT, strategy, int(now) - trial_risk.DAY)
     result = db.execute(
-        """INSERT INTO lab_trades(strategy,identity,opened,cost,closed,pnl,details)
+        f"""INSERT INTO lab_trades(strategy,identity,opened,cost,closed,pnl,details)
         SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM snapshots WHERE name='paused' AND payload='true')
         AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
         AND NOT EXISTS (SELECT 1 FROM snapshots WHERE name=? AND payload='true')
         AND (SELECT count(*) FROM lab_trades WHERE strategy=? AND closed IS NULL)<10
         AND ? <= ? + (SELECT coalesce(sum(coalesce(pnl,-cost)),0) FROM lab_trades WHERE strategy=?)
+        {risk}
         ON CONFLICT(strategy,identity) DO NOTHING RETURNING identity""",
         (
             strategy,
@@ -50,6 +59,7 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
             cost,
             ledger.INITIAL,
             strategy,
+            *args,
         ),
     )
     return bool(result)

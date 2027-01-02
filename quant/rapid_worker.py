@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import experiments, feed, rapid, rapid_models, spot_lead, trial_policy, venues
+from . import directional, experiments, feed, rapid, rapid_models, spot_lead, trial_policy, venues
 from .rapid_stream import Stream, reason
 from .store import Store
 
@@ -216,7 +216,8 @@ class Engine:
                 continue
 
             def accept(result, m=m):
-                fit, stats, refits = result
+                (fit, stats), (refits, diagnostics) = result
+                self.trials.validation[m] = diagnostics
                 stats["verified"] = False
                 if fit:
                     rows = self.db.execute(
@@ -230,9 +231,19 @@ class Engine:
                 self.trained[m] = int(time.time())
                 self.trials.models[m] = self.trained[m], refits
 
-            self.job(
-                "训练" + str(m), now, 600, lambda m=m: rapid_models.train_comparison(self.ledger.samples(m)), accept
-            )
+            def fit_both(m=m):
+                # Same single-worker queue for all native fits. Strict validation
+                # retains its own one-observation journal and promotion criteria.
+                strict = rapid_models.train(self.ledger.samples(m))
+                try:
+                    samples = directional.samples(self.db, m, time.time())
+                    comparison = directional.train(samples)
+                except Exception as exc:
+                    log.warning("Directional fit skipped: %s", reason(exc))
+                    comparison = {}, dict(reason="分时训练暂不可用", failed=True)
+                return strict, comparison
+
+            self.job("训练" + str(m), now, 600, fit_both, accept)
 
     def quotes(self, now):
         live, err = self.stream.read()

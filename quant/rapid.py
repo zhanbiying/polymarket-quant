@@ -117,7 +117,9 @@ def choose(m, books, now, p, min_edge=MIN_EDGE):
     if m["rate"] is None:
         return None
     best = None
-    for i, prob in enumerate((p, 1 - p)):
+    # Strict forecasts are a single Up probability. Experimental directional
+    # models can decline both sides and never synthesize the other forecast.
+    for i, prob in enumerate(p if isinstance(p, tuple) else (p, 1 - p)):
         b = books[m["tokens"][i]]
         if not b["asks"] or b["asks"][0][0] < 0.1 or b["asks"][0][0] > 0.9:
             continue

@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_experiments import validated
 from test_rapid import DONE, M, T, book, row
 
 from quant import experiments, lab, rapid, spot_lead
@@ -19,6 +20,7 @@ class TestSpotLead(unittest.TestCase):
         self.db = Store(folder.name + "/spot.sqlite")
         lab.setup(self.db)
         rapid.Journal(self.db)
+        validated(self.db, T + 220)
         self.lead = spot_lead.SpotLead()
         self.spot = spot_lead.Feed()
         self.spot.prices = {"BTC": REF * 1.004}

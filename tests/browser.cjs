@@ -71,6 +71,17 @@ async function main() {
         );
         if (name === "模拟账本") {
           await p.locator(".study").getByText("策略竞争与每日复盘", {exact:true}).waitFor({ timeout: 3000 });
+          const risk = p.locator("details.risk-review");
+          if (await risk.count()) {
+            await risk.locator("summary").click();
+            await risk.getByLabel("选择风控策略").selectOption("trial_lgb_5");
+            await risk.getByRole("button", {name: /近 30 天/}).click();
+            await risk.getByRole("button", {name: "买跌"}).click();
+            await risk.getByLabel("选择分组").selectOption("remaining");
+            assert.match(await risk.innerText(), /近 30 天独立验证/);
+            assert.match(await risk.innerText(), /买跌分组/);
+            assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+          }
           const chooser = p.locator(".study select");
           if (await chooser.count()) {
             assert.ok((await p.locator(".study").innerText()).includes("每项验证本金 $10,000.00"));

@@ -16,6 +16,31 @@ class MockModel:
         return [[1 - self.p, self.p]]
 
 
+def pair(p):
+    return [MockModel(p), MockModel(1-p)]
+
+
+def validated(db, at):
+    """Fixture for tests exercising the order lifecycle after forward validation."""
+    from quant import trial_policy, trial_risk
+    trial_policy.setup(db)
+    report = trial_risk.review(db, at, "震荡")
+    for item in report["rows"].values():
+        for side in item["sides"].values():
+            side["7"] = dict(ready=True, passed=True)
+    db.trial_risk = report
+    return report
+
+
+def validated_fits(fast, policy):
+    policy.risk = validated(fast.db, T)
+    fast.validation[5] = dict(scores={
+        name: {s: {str(i): dict(passed=True) for i in range(5)} for s in ("Up", "Down")}
+        for name in ("LightGBM", "CatBoost")
+    })
+    fast.review(policy)
+
+
 class TestTrials(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -24,7 +49,8 @@ class TestTrials(unittest.TestCase):
         lab.setup(self.db)
         self.j = rapid.Journal(self.db)
         self.fast = exp.FastTrials(self.db, confirm)
-        self.fast.models[5] = T, {"LightGBM": MockModel(0.82), "CatBoost": MockModel(0.19)}
+        self.fast.models[5] = T, {"LightGBM": pair(0.82), "CatBoost": pair(0.19)}
+        validated_fits(self.fast, exp.trial_policy.Policy(T))
         self.fast.refresh([M["slug"]], False)
         self.keys = ["trial_" + k + "_5" for k in exp.MODELS]
         self.market = dict(M, sides=["Yes", "No"], event="test", station="ABC", date="2027-01-01", end=T + 86400)

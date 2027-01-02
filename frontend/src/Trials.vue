@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from "vue";
+import RiskReview from "./RiskReview.vue";
 import TrialReview from "./TrialReview.vue";
 import { fresh } from "./marks.js";
 const props = defineProps({
@@ -64,6 +65,17 @@ const stamp = (t) =>
 function status(k) {
   if (props.statuses?.[k] === "淘汰") return "已淘汰";
   if (props.paused) return "已暂停";
+  const report = props.review;
+  const risk = report?.risk?.rows?.[k];
+  if (risk) {
+    if (props.now - report.at > 150 || props.now < report.at) return "等待风控复盘";
+    if (risk.blocked || risk.status === "风险额度不足") return risk.status;
+    if (risk.bias) return (risk.bias === "Up" ? "买涨" : "买跌") + "集中 · 限制该方向";
+    const last = props.trials?.[k]?.status || report.trials?.[k]?.status;
+    if (["分时训练暂不可用", "积累分时样本", "等待有效训练"].includes(last)) return last;
+    if (risk.status !== "按方向复核") return risk.status;
+    return props.trials?.[k]?.status || report.trials?.[k]?.status || risk.status;
+  }
   return props.trials?.[k]?.status || props.statuses?.[k] || "等待更新";
 }
 </script>
@@ -131,6 +143,7 @@ function status(k) {
     <p class="sub">
       估算权益包含浮动盈亏，按近期买盘扣除退出费用和缓冲估算。报价缺失、深度不足或等待公布结果时显示「—」。
     </p>
+    <RiskReview v-if="review?.risk" :report="review" :labels="labels" :now="now" />
     <TrialReview v-if="review?.at" :key="period || 0" :report="review" :names="labels" :trials="trials" :now="now" />
     <details v-if="history.length" :open="!!period">
       <summary>最近模拟成交 · {{ history.length }} 笔</summary>

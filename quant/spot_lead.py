@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from statistics import NormalDist
 
-from . import fair, feed, lab, rapid
+from . import fair, feed, lab, rapid, trial_risk
 from .rapid_stream import reason
 
 SPOT_URL = "https://data-api.binance.vision/api/v3/ticker/price"
@@ -154,7 +154,7 @@ class SpotLead:
         """Warm opening references off the tick path for the current slots."""
         pairs = {(coin, start) for coin, _, start in expected.values()}
         with ThreadPoolExecutor(max_workers=3) as pool:
-            jobs = {p: pool.submit(self.reference, *p) for p in pairs if p not in self.refs}
+            jobs = {p: pool.submit(self.reference, *p) for p in pairs if p not in self.refs or time.time() - self.refs[p][2] > MAX_REF_AGE - 30}
             for p, job in jobs.items():
                 try:
                     job.result()
@@ -189,6 +189,8 @@ class SpotLead:
 
     def _quote(self, db, key, m, books, now, spot, ref, sigma):
         slug = m["slug"]
+        if slug in self.done:
+            return "已记录"
         p = probability(m, spot, ref, sigma, now)
         leg = choose(m, books, now, p)
         if not leg:
@@ -201,8 +203,12 @@ class SpotLead:
             and CONFIRM_MIN <= now - t <= CONFIRM_MAX
             and prev["ts"] < leg["ts"]
             and prev["token"] == leg["token"]
-            and leg["cost"] <= prev["cost"]
+            and leg["cost"] / leg["qty"] <= prev["cost"] / prev["qty"]
         ):
+            why = trial_risk.check(db, key, m, books, now, leg, p if leg["side"] == "Up" else 1-p)
+            if why:
+                self.pending.pop(slug, None)
+                return why
             details = dict(
                 leg,
                 id=m["id"],
@@ -210,7 +216,8 @@ class SpotLead:
                 slug=slug,
                 title=m["title"],
                 end=m["end"],
-                prob=round(p, 6),
+                prob=round(p if leg["side"] == "Up" else 1-p, 6),
+                upProbability=round(p, 6),
                 spot=spot,
                 ref=ref,
                 sigma=sigma,
@@ -231,6 +238,10 @@ class SpotLead:
         return state
 
     def publish(self, db):
+        active = rapid.slots(time.time())
+        self.done.intersection_update(active)
+        self.pending = {k: v for k, v in self.pending.items() if k in active}
+        self.rows = {k: v for k, v in self.rows.items() if k in active}
         lab.publish(
             db,
             "spotLead",

@@ -34,7 +34,7 @@ const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD
     </div>
     <p class="warning" v-if="stale">复盘数据已过期，下表保留上次记录。</p>
     <p v-if="row.executed" class="sub">
-      新规则模拟成交已结算 {{ row.executed.n }} 笔，赢 {{ row.executed.wins }} 笔，
+      本轮新规则模拟成交已结算 {{ row.executed.n }} 笔，赢 {{ row.executed.wins }} 笔，
       净盈亏 <strong :class="{ up: row.executed.pnl > 0, down: row.executed.pnl < 0 }">{{ money.format(row.executed.pnl) }}</strong>。
       下表另列原规则候选信号，便于对照。
     </p>
@@ -44,7 +44,8 @@ const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD
       采用 {{ pct(check.adjusted) }} · 最低净优势 {{ (check.required * 100).toFixed(2) }} 美分/份
     </p>
     <p class="sub">
-      {{ row.enabled ? "已通过校准对照，样本充足的分组采用校准值" : "校准对照中，沿用原概率" }} ·
+      {{ row.enabled ? "部分或全部方向通过校准对照" : "校准对照中，沿用原概率" }} ·
+      <template v-if="row.calibratedSides?.length">启用方向 {{ row.calibratedSides.map(s => s === "Up" ? "买涨" : "买跌").join("、") }} · </template>
       {{ row.checks }} 次有调整的预测，覆盖 {{ row.periods }} 个截止时间。
       <template v-if="row.checks">
         概率误差（越低越好）原始 {{ row.before.toFixed(4) }}，候选 {{ row.after.toFixed(4) }}。
@@ -74,7 +75,7 @@ const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD
     </div>
     <p class="sub">
       行情取近期已公布的 5 分钟合约结果，每场只看首次信号。各时段分别记录首次通过原规则复核的报价，
-      包括未开仓的信号。{{ report.legacy ? "窗口内含升级前实际成交，旧记录缺少其他时段的报价。" : "" }}
+      包括未开仓的信号。{{ report.legacy ? "窗口内含 " + report.legacy + " 条旧版成交样本，旧记录缺少其他时段的报价。" : "" }}
       两组样本会重叠，样本盈亏不会重复计入账户。
     </p>
   </details>
