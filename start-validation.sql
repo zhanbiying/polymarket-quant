@@ -9,6 +9,9 @@ ALTER TABLE public.snapshots SET SCHEMA :"archive";
 ALTER TABLE public.rapid_rounds SET SCHEMA :"archive";
 ALTER TABLE public.lab_trades SET SCHEMA :"archive";
 ALTER TABLE public.strategy_reports SET SCHEMA :"archive";
+-- Optional before the first release with time-window research. The rapid
+-- worker will recreate the empty observation table after rotation.
+ALTER TABLE IF EXISTS public.rapid_probes SET SCHEMA :"archive";
 CREATE TABLE public.snapshots (LIKE :"archive".snapshots INCLUDING ALL);
 CREATE TABLE public.rapid_rounds (LIKE :"archive".rapid_rounds INCLUDING ALL);
 CREATE TABLE public.lab_trades (LIKE :"archive".lab_trades INCLUDING ALL);

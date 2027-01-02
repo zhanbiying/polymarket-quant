@@ -6,7 +6,7 @@ import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import feed, rapid, rapid_models, venues, experiments
+from . import feed, rapid, rapid_models, venues, experiments, trial_policy
 from .rapid_stream import Stream, reason
 from .store import Store
 
@@ -327,6 +327,8 @@ class Engine:
                     "SELECT 1 FROM snapshots WHERE name IN ('paused','rapid_paused') AND payload='true'"
                 )
             )
+        self.job("实验复盘", now, 60,
+                 lambda: trial_policy.load(self.db, int(now), experiments.FAST), self.trials.review)
         self.trials.refresh(expected, self.paused)
         live = self.quotes(now)
         rows = []
@@ -355,7 +357,7 @@ class Engine:
             marks.update({t: books[t] for t in m["tokens"]})
             venues.observe(m, books)
             self.observe(m, books, now, row)
-            if not self.paused:
+            if not self.paused and self.trials.policy is not None:
                 try:
                     self.trials.observe(m, books, now)
                 except Exception as exc:

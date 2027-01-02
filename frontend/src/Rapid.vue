@@ -283,6 +283,7 @@ onUnmounted(() => {
       <Trials
         :balances="data.balances"
         :period="period"
+        :review="data.trialReview"
         :trials="expired ? {} : snap.trials"
         :now="now"
         :statuses="data.experimentStatus"

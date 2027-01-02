@@ -58,7 +58,7 @@ def application(store=None, run=True):
         db = app.state.db
         now = int(time.time())
         records = db.execute(
-            "SELECT name,payload FROM snapshots WHERE name IN ('rapid','rapid_paused','paused','lab:balances','lab:competition')", many=True
+            "SELECT name,payload FROM snapshots WHERE name IN ('rapid','rapid_paused','paused','lab:balances','lab:competition','lab:trialReview')", many=True
         )
         flags = {name: json.loads(value) for name, value in records}
         snapshot = flags.get("rapid", {})
@@ -67,6 +67,7 @@ def application(store=None, run=True):
             now=now,
             snapshot=snapshot,
             balances=flags.get("lab:balances",{}),
+            trialReview=flags.get("lab:trialReview", {}),
             experimentStatus={r["key"]:r["status"] for r in flags.get("lab:competition",{}).get("rows",[]) if r["key"].startswith("trial_")},
             stale=now - snapshot.get("at", 0) > 30,
             paused=flags.get("rapid_paused", False),

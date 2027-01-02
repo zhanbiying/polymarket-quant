@@ -5,7 +5,7 @@ import json
 import logging
 import time
 
-from . import feed, lab, model, rapid, rapid_models, signals
+from . import feed, lab, model, rapid, rapid_models, signals, trial_policy
 from .rapid_stream import reason
 
 log = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ NAMES = {
     "prob_weather": "普通实验 · 天气",
     "prob_economy": "普通实验 · 经济",
 }
-EDGE = 0.01
+EDGE = trial_policy.EDGE
 
 
 class FastTrials:
@@ -37,7 +37,11 @@ class FastTrials:
         self.models = {}
         self.history = {}
         self.ideas = {}
-        self.filled = set()
+        self.filled = {}
+        self.seen = set()
+        self.last_check = {}
+        self.policy = None
+        trial_policy.setup(db)
         self.due = {}
         self.counts = {key: Counter() for key in FAST}
         self.last = {}
@@ -50,29 +54,53 @@ class FastTrials:
             self.due = {s: v for s, v in self.due.items() if s[0] in active}
             self.ideas = {s: v for s, v in self.ideas.items() if s[0] in active}
             self.filled = {
-                (slug, key)
-                for key, slug in self.db.execute(
-                    "SELECT strategy,identity FROM lab_trades WHERE closed IS NULL", many=True
+                (slug, key): json.loads(data)["side"]
+                for key, slug, data in self.db.execute(
+                    "SELECT strategy,identity,details FROM lab_trades WHERE closed IS NULL", many=True
                 )
                 if key in FAST and slug in active
             }
+            self.seen = set()
+            if active:
+                placeholders = ",".join("?" for _ in active)
+                self.seen.update(
+                    self.db.execute(
+                        f"SELECT slug,strategy,phase FROM rapid_probes WHERE slug IN ({placeholders})",
+                        tuple(active),
+                        many=True,
+                    )
+                )
             self.active = active
         if paused:
             self.ideas.clear()
             self.history.clear()
 
+    def review(self, policy):
+        self.policy = policy
+        self.ideas.clear()  # both quotes must be judged by the same policy
+        self.db.put("lab:trialReview", dict(policy.report(FAST), trials=self.snapshot()))
+
     def observe(self, m, books, now):
         slug, minutes = m["slug"], m["minutes"]
-        if now >= m["end"] - 20:
+        if not m["start"] <= now < m["end"] - 20:
             return
         x = rapid.features(m, books, now, self.history.setdefault(slug, []))
         if x is None:
             return
+        if self.policy is None:
+            self.review(trial_policy.load(self.db, int(now), FAST))
+        if not 0 <= now - self.policy.at <= trial_policy.MAX_AGE:
+            self.ideas.clear()
+            for code in MODELS:
+                self.last[f"trial_{code}_{minutes}"] = "等待更新复盘"
+            return
+        phase = trial_policy.window(now - m["start"])
         trained, models = self.models.get(minutes, (0, {}))
+        choices = []
         for code, name in MODELS.items():
             key = f"trial_{code}_{minutes}"
             identity = slug, key
-            if identity in self.filled or now < self.due.get(identity, 0):
+            if (*identity, phase) in self.seen or now < self.due.get(identity, 0):
                 continue
             generation = 0 if code == "momentum" else trained
             if code != "momentum" and (name not in models or not 0 <= now - trained < 1200):
@@ -81,7 +109,7 @@ class FastTrials:
                 continue
             old = self.ideas.get(identity)
             stamps = [books[t]["ts"] for t in m["tokens"]]
-            if old and (now - old["at"] > 12 or generation != old["generation"]):
+            if old and (now - old["at"] > 12 or generation != old["generation"] or old["phase"] != phase):
                 self.ideas.pop(identity)
                 old = None
             if old and (now - old["at"] < 1 or any(t <= v for t, v in zip(stamps, old["ts"]))):
@@ -94,18 +122,53 @@ class FastTrials:
                     self.due[identity] = now + 10
                     self.last[key] = "优势或深度不足"
                     continue
-                self.ideas[identity] = dict(at=now, p=p, model=name, leg=leg, ts=stamps, generation=generation)
+                self.ideas[identity] = dict(
+                    at=now, p=p, model=name, leg=leg, ts=stamps, generation=generation, phase=phase
+                )
                 self.last[key] = "等待双边新报价"
                 continue
             self.ideas.pop(identity)
             self.due[identity] = now + 10
             checked = time.time()
             order, status = self.confirm(
-                m, old, books, checked, dict(block="", capacity=10), dict(at=now, model=name, p=p), min_edge=EDGE
+                m,
+                old,
+                books,
+                checked,
+                dict(block="", capacity=10),
+                dict(at=now, model=name, p=p),
+                min_edge=EDGE,
             )
             self.last[key] = status
-            if not order:
+            if (not order or checked >= m["end"] - 20 or trial_policy.window(checked - m["start"]) != phase
+                    or checked - self.policy.at > trial_policy.MAX_AGE or (generation and checked - generation >= 1200)):
                 self.counts[key]["rejected"] += 1
+                self.last[key] = status if not order else "入场复核已过期"
+                continue
+            up = order["side"] == "Up"
+            first = self.policy.decide(key, phase, order["side"], old["p"] if up else 1 - old["p"])
+            decision = self.policy.decide(key, phase, order["side"], p if up else 1 - p)
+            self.last_check[key] = dict(decision, side=order["side"], coin=m["coin"], checked=int(checked))
+            # Preserve the raw counterfactual even after an earlier fill, rejection or duplicate.
+            if not trial_policy.save(self.db, key, checked, m, order, decision):
+                self.last[key] = "已采样或暂停"
+                continue
+            self.seen.add((*identity, phase))
+            self.counts[key]["probes"] += 1
+            if identity in self.filled:
+                self.last[key] = "已成交，仅比较时段"
+                continue
+            first_edge = first["adjusted"] - old["leg"]["cost"] / old["leg"]["qty"]
+            edge = decision["adjusted"] - order["cost"] / order["qty"]
+            if min(first_edge, edge) < decision["required"]:
+                if min(first_edge, edge) < EDGE:
+                    blocked = "校准后优势不足"
+                elif decision["timing"] >= decision["context"]:
+                    blocked = "入场时段表现偏弱"
+                else:
+                    blocked = "当前行情下表现偏弱"
+                self.last[key] = blocked
+                self.counts[key]["filtered"] += 1
                 continue
             details = dict(
                 order,
@@ -118,18 +181,45 @@ class FastTrials:
                 coin=m["coin"],
                 minutes=minutes,
                 model=name,
-                prob=p if order["side"] == "Up" else 1 - p,
+                prob=decision["adjusted"],
+                edge=edge,
+                decision=decision,
                 trained=generation,
                 first=old["at"],
             )
-            if lab.record(self.db, key, slug, checked, order["cost"], details):
-                self.filled.add(identity)
+            choices.append((edge - decision["required"], key, details))
+
+        # Keep the largest remaining margin on simultaneous confirmations. A
+        # prior fill remains binding on later ticks and across worker restarts.
+        for _, key, order in sorted(choices, key=lambda v: (-v[0], v[1])):
+            if any(self.filled.get((slug, other)) == order["side"] for other in self.policy.linked[key]):
+                self.last[key] = "过滤同场同向重复"
+                self.counts[key]["duplicates"] += 1
+                continue
+            at = time.time()
+            if (
+                at - now > 2
+                or at - order["first"] > 12
+                or at >= m["end"] - 20
+                or trial_policy.window(at - m["start"]) != phase
+                or at - self.policy.at > trial_policy.MAX_AGE
+                or (order["trained"] and at - order["trained"] >= 1200)
+                or any(not -1 <= at - books[t]["ts"] <= 6 for t in m["tokens"])
+            ):
+                self.last[key] = "入场复核已过期"
+                continue
+            if lab.record(self.db, key, slug, at, order["cost"], order):
+                self.filled[slug, key] = order["side"]
                 self.counts[key]["filled"] += 1
+                self.last[key] = "模拟成交"
             else:
                 self.last[key] = "暂停、重复或达到上限"
 
     def snapshot(self):
-        return {k: dict(c, status=self.last.get(k, "积累盘口")) for k, c in self.counts.items()}
+        return {
+            k: dict(c, status=self.last.get(k, "积累盘口"), check=self.last_check.get(k))
+            for k, c in self.counts.items()
+        }
 
 
 def settle_fast(db):

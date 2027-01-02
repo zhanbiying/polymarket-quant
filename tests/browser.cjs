@@ -42,6 +42,15 @@ async function main() {
               assert.equal(await trials.locator('table[aria-label="实验账户"] tbody tr').count(),3);
               assert.ok((await trials.innerText()).includes("即时实验 · " + m + " 分钟"));
               for(const key of ["盘口动量", "LightGBM", "CatBoost"]) assert.ok((await trials.innerText()).includes(key));
+              const review = trials.locator("details.review");
+              if (await review.count()) {
+                await review.locator("summary").click();
+                const select = review.getByLabel("选择复盘策略");
+                await select.selectOption("trial_lgb_" + m);
+                assert.equal(await select.locator("option").count(), 3);
+                assert.equal(await review.locator("tbody tr").count(), 7);
+                assert.match(await review.innerText(), /实际命中率/);
+              }
               const links = panel.locator(".grid").first().locator("tbody a");
               assert.equal(await links.count(), 7);
               assert.ok(

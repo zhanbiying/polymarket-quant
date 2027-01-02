@@ -1,11 +1,13 @@
 <script setup>
 import { computed } from "vue";
+import TrialReview from "./TrialReview.vue";
 import { fresh } from "./marks.js";
 const props = defineProps({
   balances: Object,
   now: Number,
   period: Number,
   trials: Object,
+  review: Object,
   statuses: Object,
   paused: Boolean,
   names: Object,
@@ -127,6 +129,7 @@ function status(k) {
     <p class="sub">
       估算权益包含浮动盈亏，按近期买盘扣除退出费用和缓冲估算。报价缺失、深度不足或等待公布结果时显示「—」。
     </p>
+    <TrialReview v-if="review?.at" :key="period || 0" :report="review" :names="labels" :trials="trials" :now="now" />
     <details v-if="history.length" :open="!!period">
       <summary>最近模拟成交 · {{ history.length }} 笔</summary>
       <div class="scroll history">

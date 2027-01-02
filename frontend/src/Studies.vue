@@ -505,6 +505,7 @@ const stamp = (n) =>
   <Trials
     v-if="page === 0 || page === 4"
     :balances="labs.balances"
+    :review="labs.trialReview"
     :trials="now - labs.regularTrials?.at < 360 ? labs.regularTrials?.rows : {}"
     :now="now"
     :statuses="
