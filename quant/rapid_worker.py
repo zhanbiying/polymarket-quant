@@ -1,12 +1,12 @@
 """Dedicated paper worker. No wallet, credentials or trading API."""
 
 import logging
-import time
 import signal
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import feed, rapid, rapid_models, venues, experiments, trial_policy
+from . import experiments, feed, rapid, rapid_models, spot_lead, trial_policy, venues
 from .rapid_stream import Stream, reason
 from .store import Store
 
@@ -114,6 +114,8 @@ class Engine:
         self.db = db
         self.ledger = rapid.Journal(db)
         self.trials = experiments.FastTrials(db, confirm)
+        self.spot = spot_lead.Feed()
+        self.spot_lead = spot_lead.SpotLead()
         self.stream = stream
         self.markets = {}
         self.rest = {}
@@ -318,6 +320,8 @@ class Engine:
     def tick(self, now):
         self.settle(now)
         expected = self.discover(now)
+        self.job("现货", now, 2, self.spot.refresh, self.spot.accept)
+        self.job("现货基准", now, 30, lambda: self.spot_lead.prepare(expected), lambda _: None)
         self.train(now)
         publish = now >= self.due.get("发布", 0)
         if publish:
@@ -362,9 +366,15 @@ class Engine:
                     self.trials.observe(m, books, now)
                 except Exception as exc:
                     log.warning("Experiment skipped: %s", reason(exc))
+            if not self.paused:
+                try:
+                    self.spot_lead.observe(self.db, m, books, now, self.spot)
+                except Exception as exc:
+                    log.warning("Spot lead skipped: %s", reason(exc))
         self.db.stream_markets = dict(self.markets)
         self.db.stream_marks = marks
         if publish:
+            self.spot_lead.publish(self.db)
             self.db.put(
                 "rapid",
                 dict(

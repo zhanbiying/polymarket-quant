@@ -4,6 +4,7 @@ import json
 import logging
 import threading
 import time
+
 from . import feed, ledger, signals
 from .rapid_stream import Stream, reason
 
@@ -41,7 +42,9 @@ def record(db, strategy, identity, now, cost, details, pnl=None):
             json.dumps(details, allow_nan=False),
             "retired:" + strategy,
             "rapid_paused"
-            if strategy.startswith("trial_") or strategy in ("horizon", "fair5", "fair15")
+            if strategy.startswith("trial_")
+            or strategy.startswith("spot_lead_")
+            or strategy in ("horizon", "fair5", "fair15")
             else "paused",
             strategy,
             cost,
@@ -158,7 +161,7 @@ def pair_tick(db, markets, books, ideas, now):
 
 class Pairs:
     def __init__(self):
-        from .making import Bands, Adaptive
+        from .making import Adaptive, Bands
 
         self.maker = Bands()
         self.adaptive = Adaptive()
@@ -247,7 +250,7 @@ def resolve_singles(db):
 
 def start(db, stop):
     setup(db)
-    from . import aligned, logic, fair
+    from . import aligned, fair, logic
 
     schedule(db, stop, "fair", fair.Fair(), 1.5)
 

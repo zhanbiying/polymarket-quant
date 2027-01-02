@@ -1,8 +1,10 @@
 """Point-in-time evidence for the six independent rapid trials only."""
 
+import json
 from collections import defaultdict
 from itertools import combinations
-import json
+
+from . import learning
 
 EDGE = 0.01
 WINDOWS = ("首分钟", "第 2 分钟", "第 3 分钟起")
@@ -32,6 +34,7 @@ def setup(db):
         cost DOUBLE PRECISION NOT NULL, qty INTEGER NOT NULL,
         PRIMARY KEY(strategy,slug,phase))""")
     db.execute("CREATE INDEX IF NOT EXISTS probe_time ON rapid_probes(opened)")
+    learning.setup(db)
 
 
 def save(db, key, at, m, order, decision):
@@ -227,14 +230,17 @@ class Policy:
 
 
 def load(db, at, keys):
-    """Only use matches with a known binary result strictly before the decision."""
-    start = max(at - LOOKBACK, db.get("validation", {}).get("started", 0))
-    # Retain two full windows of observations. No balances or trades are pruned.
-    db.execute("DELETE FROM rapid_probes WHERE opened < ?", (at - 2 * LOOKBACK,))
+    """Only use matches with a known binary result strictly before the decision.
+
+    Evidence comes from the permanent learning journal, so a principal reset
+    never discards calibration, market-regime, timing or overlap history.
+    """
+    learning.sync(db, at, report=False)
+    start = at - LOOKBACK
     breadth = Breadth()
     markets = {}
     for closed, data in db.execute(
-        "SELECT closed,payload FROM rapid_rounds WHERE closed<? AND ends>=? AND ends<=?",
+        "SELECT closed,payload FROM learning_rounds WHERE closed<? AND ends>=? AND ends<=?",
         (at, start - 1200, at),
         many=True,
     ):
@@ -243,17 +249,17 @@ def load(db, at, keys):
             continue
         if m["minutes"] == 5:
             breadth.add(m["end"], m["coin"], closed, m["label"])
-        markets[m["slug"]] = {k: m[k] for k in ("minutes", "end", "label", "id", "condition", "tokens")}
+        markets[m["slug"]] = m
 
     policy = Policy(at, breadth)
 
-    def include(key, slug, opened, mid, condition, token, side, raw, qty, cost, regime, candidate=None):
+    def match(key, slug, opened, mid, condition, token, side, raw, qty, cost):
         m = markets.get(slug)
         if (
             not m
             or key not in keys
             or not key.endswith("_" + str(m["minutes"]))
-            or m["id"] != mid
+            or m["id"] != str(mid)
             or m["condition"] != condition
             or side not in ("Up", "Down")
             or m["tokens"][int(side == "Down")] != token
@@ -262,48 +268,55 @@ def load(db, at, keys):
             or not 0 < cost <= 10
             or qty <= 0
         ):
+            return None
+        return m
+
+    def include(key, slug, opened, mid, condition, token, side, raw, qty, cost, regime, candidate=None):
+        m = match(key, slug, opened, mid, condition, token, side, raw, qty, cost)
+        if not m:
             return
         phase = window(opened - m["end"] + m["minutes"] * 60)
         win = m["label"] if side == "Up" else 1 - m["label"]
         policy.add(key, slug, m["end"], opened, phase, regime, side, raw, win, qty, cost, candidate)
 
+    probed = set()
     for row in db.execute(
-        """SELECT strategy,slug,opened,market_id,condition_id,token,side,raw,qty,cost,regime,candidate
-           FROM rapid_probes WHERE opened>=? AND opened<?""",
+        """SELECT strategy,slug,phase,opened,market_id,condition_id,token,side,raw,qty,cost,regime,candidate
+           FROM learning_probes WHERE opened>=? AND opened<?""",
         (start, at),
         many=True,
     ):
-        include(*row)
-    # Warm start from old *raw* fills. Never feed the new adjusted probability
-    # back as a raw observation or count a fill and its probe twice.
-    for key, slug, opened, cost, data in db.execute(
-        """SELECT strategy,identity,opened,cost,details FROM lab_trades
-           WHERE opened>=? AND closed<? AND substr(strategy,1,6)='trial_'
-           AND details NOT LIKE ?""",
-        (start, at, '%"decision"%'),
+        probed.add((row[0], row[1], row[2]))
+        include(row[0], row[1], *row[3:])
+    # Warm start from prior-round raw fills. Never feed the new adjusted
+    # probability back as a raw observation or count a fill and its probe twice.
+    for key, slug, opened, mid, condition, token, side, raw, qty, cost in db.execute(
+        """SELECT strategy,slug,opened,market_id,condition_id,token,side,raw,qty,cost
+           FROM learning_fills WHERE opened>=? AND closed<? AND has_decision=0""",
+        (start, at),
         many=True,
     ):
-        r = json.loads(data)
-        if "decision" not in r and "prob" in r:
-            include(
-                key,
-                slug,
-                opened,
-                r["id"],
-                r["condition"],
-                r["token"],
-                r["side"],
-                r["prob"],
-                r["qty"],
-                cost,
-                breadth.at(opened)[0],
-            )
-    for key, count, wins, pnl in db.execute(
-        """SELECT strategy,count(*),sum(CASE WHEN pnl>0 THEN 1 ELSE 0 END),sum(pnl)
-           FROM lab_trades WHERE opened>=? AND closed<? AND substr(strategy,1,6)='trial_'
-           AND details LIKE ? GROUP BY strategy""",
-        (start, at, '%"decision"%'),
+        m = markets.get(slug)
+        if m and (key, slug, window(opened - m["end"] + m["minutes"] * 60)) in probed:
+            continue
+        include(key, slug, opened, mid, condition, token, side, raw, qty, cost, breadth.at(opened)[0])
+    # Executed PnL is a round-ledger display, not learning evidence: only count
+    # this round's fills so a reset starts the reported PnL at zero.
+    executed_start = max(start, db.get("validation", {}).get("started", 0))
+    for key, slug, opened, mid, condition, token, side, raw, qty, cost in db.execute(
+        """SELECT strategy,slug,opened,market_id,condition_id,token,side,raw,qty,cost
+           FROM learning_fills WHERE opened>=? AND closed<? AND has_decision=1""",
+        (executed_start, at),
         many=True,
     ):
-        policy.executed[key] = dict(n=count, wins=wins, pnl=round(pnl, 6))
+        m = match(key, slug, opened, mid, condition, token, side, raw, qty, cost)
+        if not m:
+            continue
+        win = m["label"] if side == "Up" else 1 - m["label"]
+        e = policy.executed.setdefault(key, dict(n=0, wins=0, pnl=0.0))
+        e["n"] += 1
+        e["wins"] += int(win > 0)
+        e["pnl"] += qty * win - cost
+    for e in policy.executed.values():
+        e["pnl"] = round(e["pnl"], 6)
     return policy.finish()

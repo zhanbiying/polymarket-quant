@@ -2,11 +2,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from quant import experiments, lab, rapid, trial_policy
-from quant.rapid_worker import confirm
-from quant.store import Store
 from test_experiments import MockModel
 from test_rapid import DONE, M, T, book, row
+
+from quant import experiments, lab, learning, rapid, trial_policy
+from quant.rapid_worker import confirm
+from quant.store import Store
 
 LGB = "trial_lgb_5"
 CAT = "trial_cat_5"
@@ -128,7 +129,7 @@ class TestForwardTrials(unittest.TestCase):
         for k in (LGB, CAT):
             r = p.report([k])["rows"][k]
             self.assertEqual([s["n"] for s in r["windows"]], [1, 1, 1])
-        self.db.execute("UPDATE rapid_probes SET condition_id='wrong' WHERE strategy=?", (LGB,))
+        self.db.execute("UPDATE learning_probes SET condition_id='wrong' WHERE strategy=?", (LGB,))
         self.assertFalse(trial_policy.load(self.db, T + 380, experiments.FAST).pairs)
 
     def test_different_directions_allowed_and_review_api_snapshot(self):
@@ -159,8 +160,32 @@ class TestForwardTrials(unittest.TestCase):
         self.assertEqual(trial_policy.load(self.db, T + 360, experiments.FAST).legacy, 0)
         lab.settle(self.db, LGB, M["slug"], T + 360, raw["qty"] - raw["cost"])
         self.assertEqual(trial_policy.load(self.db, T + 361, experiments.FAST).legacy, 1)
+        # A new validation round no longer clamps the learning window.
         self.db.put("validation", dict(started=T + 75))
-        self.assertEqual(trial_policy.load(self.db, T + 361, experiments.FAST).legacy, 0)
+        self.assertEqual(trial_policy.load(self.db, T + 361, experiments.FAST).legacy, 1)
+
+    def test_learning_survives_reset_and_restores_prior_round(self):
+        self.journal.record(dict(row(), order=None))
+        self.journal.settle(DONE, T + 335)
+        raw = dict(row()["order"], id=M["id"], condition=M["condition"], prob=0.61)
+        lab.record(self.db, LGB, M["slug"], T + 61, raw["cost"], raw)
+        lab.settle(self.db, LGB, M["slug"], T + 360, raw["qty"] - raw["cost"])
+        for name in ("rapid_rounds", "lab_trades", "rapid_probes"):
+            self.db.execute(f"CREATE TABLE archive_{name} AS SELECT * FROM {name}")
+            self.db.execute(f"DELETE FROM {name}")
+        self.db.put("validation", dict(started=T + 361))
+        self.db.put("paused", True)
+        self.assertEqual(learning.sync(self.db, table_prefix="archive_")["fills"], 1)
+        p = trial_policy.load(self.db, T + 361, experiments.FAST)
+        self.assertEqual(p.legacy, 1)
+        self.assertEqual(sum(s["n"] for s in p.report([LGB])["rows"][LGB]["windows"]), 1)
+        learning.sync(self.db, table_prefix="archive_")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM learning_fills")[0], 1)
+        self.db.put("validation", dict(started=T + 500))
+        self.assertEqual(trial_policy.load(self.db, T + 361, experiments.FAST).legacy, 1)
+        cols = {c[1] for c in self.db.execute("PRAGMA table_info(learning_fills)", many=True)}
+        self.assertNotIn("pnl", cols)
+        self.assertNotIn("cash", cols)
 
     def test_rejected_signal_preserved_and_no_money_debited(self):
         self.fast.models[5] = T, {"LightGBM": MockModel(0.54)}

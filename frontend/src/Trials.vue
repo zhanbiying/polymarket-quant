@@ -23,6 +23,8 @@ const labels = computed(() => {
   }
   if (!props.period)
     Object.assign(all, {
+      spot_lead_5: "现货领先 · 5 分钟",
+      spot_lead_15: "现货领先 · 15 分钟",
       horizon: "跨周期配对",
       logic: "全市场组合逻辑",
       fair15: "公允价值 · 15 分钟",

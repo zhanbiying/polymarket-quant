@@ -1,11 +1,11 @@
 """Forward-only simulations. No permission to promote a strict strategy."""
 
-from collections import Counter
 import json
 import logging
 import time
+from collections import Counter
 
-from . import feed, lab, model, rapid, rapid_models, signals, trial_policy
+from . import feed, lab, model, rapid, rapid_models, signals, spot_lead, trial_policy
 from .rapid_stream import reason
 
 log = logging.getLogger(__name__)
@@ -15,6 +15,7 @@ WEATHER = {"wx04": 0.04, "wx12": 0.12}
 ORDINARY = {"天气": "prob_weather", "经济": "prob_economy"}
 NAMES = {
     **FAST,
+    **spot_lead.KEYS,
     "logic": "全市场组合逻辑",
     "fair15": "公允价值 · 15 分钟",
     "fair5": "公允价值 · 5 分钟",
@@ -227,7 +228,9 @@ def settle_fast(db):
     rows = db.execute(
         """SELECT t.strategy,t.identity,t.cost,t.details,r.payload
         FROM lab_trades t LEFT JOIN rapid_rounds r ON r.slug=t.identity AND r.closed IS NOT NULL
-        WHERE t.closed IS NULL AND substr(t.strategy,1,6)='trial_' ORDER BY t.opened""",
+        WHERE t.closed IS NULL
+          AND (substr(t.strategy,1,6)='trial_' OR substr(t.strategy,1,10)='spot_lead_')
+        ORDER BY t.opened""",
         many=True,
     )
     errors = []
